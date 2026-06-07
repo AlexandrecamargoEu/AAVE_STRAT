@@ -128,7 +128,9 @@ LTV product the analyzer already propagates (`S` in `enumerate_multihop_paths`):
 min_capital_usd = max over bridge legs k ( withdrawMin_usd(coin_k, dest_k) / fraction_k )
 ```
 
-Pure same-chain routes (no Binance leg) → `min_capital_usd = 0` (gas-only floor).
+Pure same-chain routes still pay the ENTRY bridge (capital lives on Binance), so
+their floor is the entry class's `withdrawMin` — never 0. Only transitions add
+further bridge legs.
 
 **Client-side viability (browser, on keystroke; never on the server):**
 
