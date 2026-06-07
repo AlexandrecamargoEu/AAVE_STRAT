@@ -10,18 +10,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from config.config import (
     settings, asset_class, normalize_symbol, load_chains, load_actionable_overrides,
+    load_gas_config,
 )
 from db.sqlite_client import SqliteClient
 from services.pools.actionable import is_actionable
 from services.api.models import (
     HealthResponse, PassiveRoute, LoopRoute, CrossChainRoute, PoolHistoryPoint,
     PoolSummary, PoolsSnapshotPage, RewardsCoverageResponse, ChainSummary,
-    MultiHopNode, MultiHopBorrow, MultiHopRoute,
+    MultiHopNode, MultiHopBorrow, MultiHopRoute, CostLegModel,
 )
 from services.routes.analyzer import (
     enumerate_same_chain_loops, rank_passive_supply, cross_chain_carry,
     enumerate_multihop_paths,
 )
+from services.routes.costs import multihop_route_cost, passive_route_cost, RouteCost
 
 
 router = APIRouter(prefix="/api/codee")
@@ -37,22 +39,58 @@ def _classes(*symbols: str | None) -> list[str]:
     return out
 
 
-def _load_bridge_maps() -> dict[str, dict[str, set]]:
-    """{'withdraw': {class:set(chains)}, 'deposit': {...}}. Backward compatible:
-    the pre-T4 cache was the flat withdraw-only dict."""
+def _read_binance_cache() -> dict:
+    """Fail-open read of BINANCE_WITHDRAW_CACHE. Returns {} on any error."""
     try:
-        raw = json.loads(Path(settings.BINANCE_WITHDRAW_CACHE).read_text())
-        if "withdraw" in raw:
-            return {"withdraw": {k: set(v) for k, v in raw["withdraw"].items()},
-                    "deposit": {k: set(v) for k, v in raw.get("deposit", {}).items()}}
-        return {"withdraw": {k: set(v) for k, v in raw.items()}, "deposit": {}}
+        return json.loads(Path(settings.BINANCE_WITHDRAW_CACHE).read_text())
     except Exception:
-        return {"withdraw": {}, "deposit": {}}
+        return {}
+
+
+def _load_bridge_maps(raw: dict | None = None) -> dict[str, dict[str, set]]:
+    """{'withdraw': {class:set(chains)}, 'deposit': {...}}. Backward compatible:
+    the pre-T4 cache was the flat withdraw-only dict.
+    Pass a pre-read dict as `raw` to avoid a second file read."""
+    if raw is None:
+        raw = _read_binance_cache()
+    if "withdraw" in raw:
+        return {"withdraw": {k: set(v) for k, v in raw["withdraw"].items()},
+                "deposit": {k: set(v) for k, v in raw.get("deposit", {}).items()}}
+    return {"withdraw": {k: set(v) for k, v in raw.items()}, "deposit": {}}
 
 
 def _load_withdraw_map() -> dict[str, set]:
     """Read the Binance withdraw map (class -> set(chains)). Empty if absent/unreadable."""
     return _load_bridge_maps()["withdraw"]
+
+
+def _load_cost_tables(bw: dict | None = None) -> dict:
+    """Everything costs.py needs, read fail-open from the tick caches.
+    Pass a pre-read Binance cache dict as `bw` to avoid a second file read."""
+    try:
+        gp = json.loads(Path(settings.GAS_PRICES_CACHE).read_text())
+    except Exception:
+        gp = {}
+    if bw is None:
+        bw = _read_binance_cache()
+    return {
+        "units": load_gas_config()["gas_units"],
+        "gas_table": gp.get("chains") or {},
+        "class_usd": gp.get("class_usd") or {},
+        "fees": bw.get("fees") or {},
+        "mins": bw.get("mins") or {},
+        "absent": not gp,            # no gas cache at all -> everything is stale
+    }
+
+
+def _cost_fields(rc: RouteCost) -> dict:
+    return dict(
+        cost_entry_usd=rc.entry_usd, cost_exit_usd=rc.exit_usd,
+        cost_cycle_usd=rc.cycle_usd, min_capital_usd=rc.min_capital_usd,
+        cost_stale=rc.stale,
+        cost_breakdown=[CostLegModel(kind=l.kind, chain=l.chain, detail=l.detail, usd=l.usd)
+                        for l in rc.legs],
+    )
 
 
 def _load_aci_map() -> dict[tuple[str, str], dict]:
@@ -199,10 +237,19 @@ async def routes_passive(db: SqliteClient = Depends(get_db), limit: int = Query(
     cats = _load_categories()
     ovr = load_actionable_overrides()
     ranked = rank_passive_supply(pools)
+    tables = _load_cost_tables()
     out = []
     by_id = {(p["chain"], p["project"], p["symbol"]): p for p in pools}
     for r in ranked[:limit]:
         p = by_id.get((r.chain, r.project, r.symbol))
+        cls = (_classes(r.symbol) or [None])[0]
+        rc = passive_route_cost(r.chain, r.project, cls or "USDC",
+                                units=tables["units"], gas_table=tables["gas_table"],
+                                fees=tables["fees"], mins=tables["mins"],
+                                class_usd=tables["class_usd"])
+        cf = _cost_fields(rc)
+        if tables["absent"]:
+            cf["cost_stale"] = True
         out.append(PassiveRoute(
             chain=r.chain, project=r.project, symbol=r.symbol,
             effective_apy=r.effective_apy, tvl_usd=r.min_tvl_usd,
@@ -211,6 +258,7 @@ async def routes_passive(db: SqliteClient = Depends(get_db), limit: int = Query(
             binance_withdrawable=_withdrawable(_classes(r.symbol), r.chain, wmap),
             incentive_conditional=_is_conditional(r.chain, r.symbol, aci),
             actionable=is_actionable(r.project, cats, ovr),
+            **cf,
         ))
     return out
 
@@ -265,22 +313,37 @@ async def routes_multihop(db: SqliteClient = Depends(get_db),
     cats = _load_categories()
     ovr = load_actionable_overrides()
     pools = [p for p in pools if is_actionable(p.get("project"), cats, ovr)]
-    maps = _load_bridge_maps()
+    bw_raw = _read_binance_cache()
+    maps = _load_bridge_maps(bw_raw)
     aci = _load_aci_map()
     bridge_costs = {c: (cfg.get("bridge_cost_usd") if cfg.get("bridge_cost_usd") is not None else 1.0)
                     for c, cfg in load_chains()["chains"].items()}
     paths = enumerate_multihop_paths(pools, maps["withdraw"], maps["deposit"], bridge_costs,
                                      capital_class=capital, limit=limit)
-    return [MultiHopRoute(
-        path=[MultiHopNode(chain=c, project=pr, symbol=s,
-                           supply_apy=(p.supply_apys[i] if i < len(p.supply_apys) else None))
-              for i, (c, pr, s) in enumerate(p.nodes)],
-        borrows=[MultiHopBorrow(symbol=bs, borrow_apr=ba) for (bs, ba) in p.borrow_legs],
-        net_apy=p.net_apy, hops=p.hops, bridge_cost_usd=p.bridge_cost_usd,
-        min_liquidity_usd=p.min_liquidity_usd,
-        entry_asset_classes=[p.entry_asset_class] if p.entry_asset_class else [],
-        incentive_conditional=any(_is_conditional(c, s, aci) for (c, _pr, s) in p.nodes),
-    ) for p in paths]
+    tables = _load_cost_tables(bw=bw_raw)
+    out = []
+    for p in paths:
+        entry_cls = p.entry_asset_class or asset_class(p.nodes[0][2])
+        rc = multihop_route_cost(
+            p.nodes, p.borrow_legs, p.fractions, entry_cls,
+            units=tables["units"], gas_table=tables["gas_table"],
+            fees=tables["fees"], mins=tables["mins"],
+            class_usd=tables["class_usd"], asset_class_fn=asset_class)
+        cf = _cost_fields(rc)
+        if tables["absent"]:
+            cf["cost_stale"] = True
+        out.append(MultiHopRoute(
+            path=[MultiHopNode(chain=c, project=pr, symbol=s,
+                               supply_apy=(p.supply_apys[i] if i < len(p.supply_apys) else None))
+                  for i, (c, pr, s) in enumerate(p.nodes)],
+            borrows=[MultiHopBorrow(symbol=bs, borrow_apr=ba) for (bs, ba) in p.borrow_legs],
+            net_apy=p.net_apy, hops=p.hops, bridge_cost_usd=p.bridge_cost_usd,
+            min_liquidity_usd=p.min_liquidity_usd,
+            entry_asset_classes=[p.entry_asset_class] if p.entry_asset_class else [],
+            incentive_conditional=any(_is_conditional(c, s, aci) for (c, _pr, s) in p.nodes),
+            **cf,
+        ))
+    return out
 
 
 @router.get("/pools/{pool_id}/history", response_model=list[PoolHistoryPoint])

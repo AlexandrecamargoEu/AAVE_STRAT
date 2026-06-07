@@ -20,8 +20,19 @@ def fixture_loader():
 @pytest.fixture(autouse=True)
 def _isolate_cache_settings(tmp_path, monkeypatch):
     """Point all JSON-cache settings at non-existent tmp files so tests never read
-    real caches the ingestor may have written locally (data/*.json)."""
+    real caches the ingestor may have written locally (data/*.json).
+    Also replace the default GasClient with a no-op so tests without an injected
+    gas stub never hit the network."""
     from config.config import settings
     monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "_bw_isolated.json"), raising=False)
     monkeypatch.setattr(settings, "ACI_INCENTIVES_CACHE", str(tmp_path / "_aci_isolated.json"), raising=False)
     monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "_cats_isolated.json"), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "_gp_isolated.json"), raising=False)
+
+    class _NoopGas:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def fetch_gas_prices(self, rpcs): return {}
+        async def fetch_coin_prices(self, ids): return {}
+
+    monkeypatch.setattr("services.pools.ingestor.GasClient", _NoopGas, raising=False)

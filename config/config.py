@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     BINANCE_WITHDRAW_CACHE: str = str(CONFIG_DIR.parent / "data" / "binance_withdraw.json")
     ACI_INCENTIVES_CACHE: str = str(CONFIG_DIR.parent / "data" / "aci_incentives.json")
     PROTOCOL_CATEGORIES_CACHE: str = str(CONFIG_DIR.parent / "data" / "protocol_categories.json")
+    GAS_PRICES_CACHE: str = str(CONFIG_DIR.parent / "data" / "gas_prices.json")
 
 
 # Stylized glyphs some protocols use in tickers that must be folded back to ASCII
@@ -83,6 +84,11 @@ def load_aci_chains() -> dict:
 
 def load_actionable_overrides() -> dict:
     return _load_json("actionable_overrides.json")
+
+
+@lru_cache(maxsize=1)
+def load_gas_config() -> dict:
+    return _load_json("gas.json")
 
 
 @lru_cache(maxsize=1)

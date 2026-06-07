@@ -220,6 +220,7 @@ class MultiHopPath:
     entry_asset_class: str | None
     supply_apys: tuple = ()      # effective supply APY per node (aligned with nodes)
     borrow_legs: tuple = ()      # ((borrow symbol, effective borrow APR), ...) per transition
+    fractions: tuple = ()        # capital fraction moved at each transition (aligned w/ borrow_legs)
 
 
 def enumerate_multihop_paths(pools: list[dict], withdraw_map: dict, deposit_map: dict,
@@ -284,14 +285,14 @@ def enumerate_multihop_paths(pools: list[dict], withdraw_map: dict, deposit_map:
             nid = node_id(chain, proj, pool)
             frontier.append((frozenset([nid]), (nid,), (chain, proj, pool),
                              1.0, sup, 0.0, float(pool.get("tvlUsd") or 0), cls,
-                             (sup,), ()))
+                             (sup,), (), ()))
 
     for _depth in range(1, max_hops):         # expansions: hop 2 .. max_hops
         frontier.sort(key=lambda s: s[4], reverse=True)
         frontier = frontier[:beam_width]
         nxt = []
-        for visited, nodes, (chain, proj, pool), S, net, bridge, minliq, entry, sups, bors in frontier:
-            emitted.append(MultiHopPath(nodes, net, len(nodes), bridge, minliq, entry, sups, bors))
+        for visited, nodes, (chain, proj, pool), S, net, bridge, minliq, entry, sups, bors, fracs in frontier:
+            emitted.append(MultiHopPath(nodes, net, len(nodes), bridge, minliq, entry, sups, bors, fracs))
             r = per_iter_ltv(pool.get("ltv"))
             if r <= 0:
                 continue
@@ -321,11 +322,11 @@ def enumerate_multihop_paths(pools: list[dict], withdraw_map: dict, deposit_map:
                     nxt.append((visited | {nid}, nodes + (nid,), (c2, p2, spool),
                                 d, new_net,
                                 bridge + (0.0 if same_chain else float(bridge_costs.get(c2, 1.0))),
-                                new_liq, entry, sups + (sup2,), bors + ((bsym, bor),)))
+                                new_liq, entry, sups + (sup2,), bors + ((bsym, bor),), fracs + (d,)))
         frontier = nxt
 
-    for _v, nodes, _last, _S, net, bridge, minliq, entry, sups, bors in frontier:  # deepest level
-        emitted.append(MultiHopPath(nodes, net, len(nodes), bridge, minliq, entry, sups, bors))
+    for _v, nodes, _last, _S, net, bridge, minliq, entry, sups, bors, fracs in frontier:  # deepest level
+        emitted.append(MultiHopPath(nodes, net, len(nodes), bridge, minliq, entry, sups, bors, fracs))
 
     emitted.sort(key=lambda p: p.net_apy, reverse=True)
     # Depth-diverse cut: reserve limit // max_hops slots per hops level (>=1), then

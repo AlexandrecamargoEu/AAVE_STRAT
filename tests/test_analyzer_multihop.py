@@ -159,3 +159,15 @@ def test_same_chain_hop_beats_bridge_detour():
     assert two[0].nodes[-1] == ("ChainA", "morpho-blue", "WETH")
     assert two[0].bridge_cost_usd == pytest.approx(0.0)
     assert any(p.nodes[-1] == ("ChainB", "aave-v3", "WETH") for p in two)  # bridge route still emitted
+
+
+def test_fractions_track_capital_moved_per_transition():
+    paths = enumerate_multihop_paths(POOLS, WMAP, DMAP, COSTS, capital_class="USDC")
+    two = [p for p in paths if p.hops == 2]
+    assert two
+    best = two[0]
+    # ltv .80 - .05 buffer = .75 of capital is borrowed and moved at transition 1
+    assert best.fractions == (pytest.approx(0.75),)
+    assert len(best.fractions) == len(best.borrow_legs)
+    ones = [p for p in paths if p.hops == 1]
+    assert ones[0].fractions == ()

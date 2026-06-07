@@ -251,3 +251,95 @@ async def test_ingestor_keeps_stale_categories_cache_on_empty_fetch(db, tmp_path
 
     saved = _json.loads(cache.read_text())
     assert saved == {"aave-v3": "Lending"}                     # stale kept, NOT clobbered
+
+
+class StubGas:
+    def __init__(self, prices_wei=None, coin_usd=None, fail=False):
+        self.prices_wei = prices_wei or {}
+        self.coin_usd = coin_usd or {}
+        self.fail = fail
+    async def __aenter__(self):
+        if self.fail: raise RuntimeError("gas source down")
+        return self
+    async def __aexit__(self, *a): pass
+    async def fetch_gas_prices(self, rpcs): return self.prices_wei
+    async def fetch_coin_prices(self, ids): return self.coin_usd
+
+
+async def test_ingestor_writes_fees_and_mins_into_withdraw_cache(db, tmp_path, monkeypatch):
+    import json as _json
+    from config.config import settings
+    cache = tmp_path / "binance_withdraw.json"
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(cache), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    coins = [{"coin": "USDT", "networkList": [
+        {"network": "ARBITRUM", "withdrawEnable": True, "depositEnable": True,
+         "withdrawFee": "0.1", "withdrawMin": "5"}]}]
+    ing = PoolsIngestor(db, StubDefiLlama([_supply_pool("e1", "Arbitrum", "aave-v3", "USDT", tvl=5_000_000)],
+                                          [_borrow_pool("e1")]),
+                        StubMerkl([]), binance=StubBinance(coins), gas=StubGas())
+    await ing.run_once(ts=1716800000)
+    saved = _json.loads(cache.read_text())
+    assert saved["fees"]["USDT"]["Arbitrum"] == 0.1
+    assert saved["mins"]["USDT"]["Arbitrum"] == 5.0
+
+
+async def test_ingestor_writes_gas_prices_cache(db, tmp_path, monkeypatch):
+    import json as _json
+    from config.config import settings
+    gcache = tmp_path / "gas_prices.json"
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(gcache), raising=False)
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    gas = StubGas(prices_wei={"Base": int(0.006e9)},
+                  coin_usd={"coingecko:ethereum": 1570.0, "coingecko:bitcoin": 65000.0})
+    ing = PoolsIngestor(db, StubDefiLlama([_supply_pool("e1", "Base", "aave-v3", "USDC", tvl=5_000_000)],
+                                          [_borrow_pool("e1")]),
+                        StubMerkl([]), gas=gas)
+    await ing.run_once(ts=1716800000)
+    saved = _json.loads(gcache.read_text())
+    base = saved["chains"]["Base"]
+    assert base["usd_per_gas"] == pytest.approx(0.006e9 * 1570.0 / 1e18)
+    assert base["stale"] is False
+    # chain with no RPC result and no previous cache -> flat fallback, stale
+    assert saved["chains"]["Tron"]["usd_per_gas"] is None
+    assert saved["chains"]["Tron"]["flat_usd"] == 3.00
+    assert saved["chains"]["Tron"]["stale"] is True
+    assert saved["class_usd"]["USDC"] == 1.0
+    assert saved["class_usd"]["ETH"] == 1570.0
+    assert saved["fetched_at"] == 1716800000
+
+
+async def test_ingestor_gas_failure_keeps_previous_cache(db, tmp_path, monkeypatch):
+    import json as _json
+    from config.config import settings
+    gcache = tmp_path / "gas_prices.json"
+    gcache.write_text(_json.dumps({"fetched_at": 1, "chains": {"Base": {
+        "usd_per_gas": 1e-11, "flat_usd": 0.01, "stale": False}}, "class_usd": {"USDC": 1.0}}))
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(gcache), raising=False)
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    ing = PoolsIngestor(db, StubDefiLlama([_supply_pool("e1", "Base", "aave-v3", "USDC", tvl=5_000_000)],
+                                          [_borrow_pool("e1")]),
+                        StubMerkl([]), gas=StubGas(fail=True))
+    await ing.run_once(ts=1716800000)               # must not raise
+    saved = _json.loads(gcache.read_text())
+    assert saved["chains"]["Base"]["usd_per_gas"] == 1e-11   # previous file untouched
+
+
+async def test_ingestor_gas_partial_miss_carries_previous_entry_stale(db, tmp_path, monkeypatch):
+    import json as _json
+    from config.config import settings
+    gcache = tmp_path / "gas_prices.json"
+    gcache.write_text(_json.dumps({"fetched_at": 1, "chains": {"Base": {
+        "usd_per_gas": 1e-11, "flat_usd": 0.01, "stale": False}}, "class_usd": {"USDC": 1.0}}))
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(gcache), raising=False)
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    # fetch succeeds globally but returns no price for Base -> carry prev entry, stale
+    gas = StubGas(prices_wei={}, coin_usd={"coingecko:ethereum": 1570.0})
+    ing = PoolsIngestor(db, StubDefiLlama([_supply_pool("e1", "Base", "aave-v3", "USDC", tvl=5_000_000)],
+                                          [_borrow_pool("e1")]),
+                        StubMerkl([]), gas=gas)
+    await ing.run_once(ts=1716800000)
+    saved = _json.loads(gcache.read_text())
+    assert saved["chains"]["Base"]["usd_per_gas"] == 1e-11   # carried forward
+    assert saved["chains"]["Base"]["stale"] is True
+    assert saved["fetched_at"] == 1716800000                 # file WAS rewritten
