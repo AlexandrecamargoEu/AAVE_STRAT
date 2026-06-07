@@ -4,22 +4,29 @@ Volume_tracker uses. Codee does not import VT code; it only reads the shared env
 creds, fetch_capital_config() returns [] so the gate degrades gracefully."""
 import hashlib
 import hmac
+import logging
 import os
 import time
 from urllib.parse import urlencode
 
 import aiohttp
 
+log = logging.getLogger("codee.binance")
+
 BASE_URL = "https://api.binance.com"
 CONFIG_PATH = "/sapi/v1/capital/config/getall"
+PUBLIC_URL = "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll"
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
 
 class BinanceClient:
     def __init__(self, api_key: str | None = None, api_secret: str | None = None,
-                 session: aiohttp.ClientSession | None = None):
+                 session: aiohttp.ClientSession | None = None,
+                 public_fallback: bool | None = None):
         self.api_key = os.getenv("BI_API_KEY", "") if api_key is None else api_key
         self.api_secret = os.getenv("BI_API_SECRET", "") if api_secret is None else api_secret
+        self.public_fallback = (os.getenv("CODEE_BINANCE_PUBLIC_FALLBACK", "") == "1"
+                                if public_fallback is None else public_fallback)
         self._session = session
         self._owns_session = session is None
 
@@ -41,6 +48,9 @@ class BinanceClient:
     async def fetch_capital_config(self) -> list[dict]:
         """Raw coin list from capital/config/getall; [] if no creds or on error shape."""
         if not self.api_key or not self.api_secret:
+            if self.public_fallback:
+                # only consulted when creds are absent; the signed path always takes priority
+                return await self._fetch_public()
             return []
         assert self._session is not None, "use as async context manager"
         query = self._sign({"timestamp": int(time.time() * 1000), "recvWindow": 5000})
@@ -49,3 +59,19 @@ class BinanceClient:
             resp.raise_for_status()
             data = await resp.json()
             return data if isinstance(data, list) else []
+
+    async def _fetch_public(self) -> list[dict]:
+        """UNOFFICIAL public mirror of capital/config (no key). Keyless-dev fallback
+        only — env CODEE_BINANCE_PUBLIC_FALLBACK=1 or public_fallback=True opts in."""
+        assert self._session is not None, "use as async context manager"
+        try:
+            async with self._session.get(PUBLIC_URL,
+                                         headers={"User-Agent": "Mozilla/5.0"}) as resp:
+                resp.raise_for_status()
+                data = await resp.json(content_type=None)
+            out = data.get("data")
+            return out if isinstance(out, list) else []
+        except Exception as e:
+            log.warning("[BinanceClient] public fallback failed (%s: %s) — returning []",
+                        type(e).__name__, e)
+            return []

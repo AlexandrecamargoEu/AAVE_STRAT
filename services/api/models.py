@@ -16,6 +16,13 @@ class HealthResponse(BaseModel):
     last_error: str | None = None
 
 
+class CostLegModel(BaseModel):
+    kind: str                              # supply | borrow | bridge | transfer | repay | withdraw
+    chain: str
+    detail: str
+    usd: float | None
+
+
 class PassiveRoute(BaseModel):
     chain: str
     project: str
@@ -27,6 +34,12 @@ class PassiveRoute(BaseModel):
     binance_withdrawable: bool | None = None
     incentive_conditional: bool = False
     actionable: bool = True               # False = not a plain lending deposit (T2)
+    cost_entry_usd: float | None = None    # None = no cost data (fail-open) — render "—"
+    cost_exit_usd: float | None = None
+    cost_cycle_usd: float | None = None    # entry + mirrored exit
+    min_capital_usd: float | None = None   # smallest capital Binance physically moves (withdrawMin/fraction)
+    cost_stale: bool = False               # any component from last-known-good / flat fallback
+    cost_breakdown: list[CostLegModel] = []
 
 
 class LoopRoute(BaseModel):
@@ -130,3 +143,9 @@ class MultiHopRoute(BaseModel):
     min_liquidity_usd: float
     entry_asset_classes: list[str] = []
     incentive_conditional: bool = False   # any leg has a Self-gated incentive
+    cost_entry_usd: float | None = None    # None = no cost data (fail-open) — render "—"
+    cost_exit_usd: float | None = None
+    cost_cycle_usd: float | None = None    # entry + mirrored exit
+    min_capital_usd: float | None = None   # smallest capital Binance physically moves (withdrawMin/fraction)
+    cost_stale: bool = False               # any component from last-known-good / flat fallback
+    cost_breakdown: list[CostLegModel] = []

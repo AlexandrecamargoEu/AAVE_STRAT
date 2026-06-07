@@ -62,3 +62,27 @@ def test_asset_class_maps_tickers_to_binance_classes():
     assert asset_class("USDC.E") == "USDC"
     assert asset_class("DAI") is None         # a stable, but NOT a starting-capital class
     assert asset_class(None) is None
+
+
+def test_load_gas_config_shape():
+    from config.config import load_gas_config
+    cfg = load_gas_config()
+    # gas units validated empirically against real Aave V3 receipts (PoC 06-jun)
+    assert cfg["gas_units"]["supply"] == 160_000
+    assert cfg["gas_units"]["borrow"] == 300_000
+    assert set(cfg["gas_units"]) == {"approve", "supply", "borrow", "repay", "withdraw", "transfer"}
+    # every RPC-covered chain has >= 2 fallback URLs and a native coin id
+    for chain, urls in cfg["rpcs"].items():
+        assert len(urls) >= 2, chain
+        assert chain in cfg["native_coin"], chain
+    # stables map to None (=$1), volatile classes map to a coingecko id
+    assert cfg["class_coin"]["USDC"] is None
+    assert cfg["class_coin"]["ETH"] == "coingecko:ethereum"
+    assert cfg["class_coin"]["BTC"] == "coingecko:bitcoin"
+
+
+def test_settings_has_gas_cache_path():
+    from config.config import Settings
+    # Check the class-level default, not the singleton (which may be patched by autouse fixture).
+    default = Settings.model_fields["GAS_PRICES_CACHE"].default
+    assert default is not None and str(default).endswith("gas_prices.json")

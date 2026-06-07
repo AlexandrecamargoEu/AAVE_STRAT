@@ -1,0 +1,33 @@
+{
+  "gas_units": {
+    "approve": 55000, "supply": 160000, "borrow": 300000,
+    "repay": 300000, "withdraw": 160000, "transfer": 65000
+  },
+  "rpcs": {
+    "Ethereum":   ["https://ethereum-rpc.publicnode.com", "https://eth.drpc.org"],
+    "Base":       ["https://mainnet.base.org", "https://base-rpc.publicnode.com"],
+    "Arbitrum":   ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com"],
+    "OP Mainnet": ["https://mainnet.optimism.io", "https://optimism-rpc.publicnode.com"],
+    "Optimism":   ["https://mainnet.optimism.io", "https://optimism-rpc.publicnode.com"],
+    "BSC":        ["https://bsc-rpc.publicnode.com", "https://bsc-dataseed.binance.org"],
+    "Polygon":    ["https://polygon-bor-rpc.publicnode.com", "https://polygon-rpc.com"],
+    "Avalanche":  ["https://api.avax.network/ext/bc/C/rpc", "https://avalanche-c-chain-rpc.publicnode.com"],
+    "Mantle":     ["https://rpc.mantle.xyz", "https://mantle-rpc.publicnode.com"],
+    "Linea":      ["https://rpc.linea.build", "https://linea-rpc.publicnode.com"],
+    "Scroll":     ["https://rpc.scroll.io", "https://scroll-rpc.publicnode.com"],
+    "Sonic":      ["https://rpc.soniclabs.com", "https://sonic-rpc.publicnode.com"]
+  },
+  "native_coin": {
+    "Ethereum": "coingecko:ethereum", "Base": "coingecko:ethereum",
+    "Arbitrum": "coingecko:ethereum", "OP Mainnet": "coingecko:ethereum",
+    "Optimism": "coingecko:ethereum",
+    "Linea": "coingecko:ethereum", "Scroll": "coingecko:ethereum",
+    "BSC": "coingecko:binancecoin", "Polygon": "coingecko:polygon-ecosystem-token",
+    "Avalanche": "coingecko:avalanche-2", "Mantle": "coingecko:mantle",
+    "Sonic": "coingecko:sonic-3"
+  },
+  "class_coin": {
+    "USDC": null, "USDT": null,
+    "ETH": "coingecko:ethereum", "BTC": "coingecko:bitcoin"
+  }
+}

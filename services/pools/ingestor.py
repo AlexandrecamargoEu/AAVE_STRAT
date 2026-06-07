@@ -12,14 +12,15 @@ import logging
 import time
 from pathlib import Path
 
-from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains
+from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains, load_gas_config
 from db.sqlite_client import SqliteClient
 from sources.defillama.client import DefiLlamaClient, join_supply_borrow
 from sources.merkl.client import MerklClient
 from sources.aci.client import AciClient
 from sources.aci.parse import parse_merit_aprs
 from sources.binance.client import BinanceClient
-from sources.binance.withdraw import build_withdrawable_chains, build_deposit_chains
+from sources.binance.withdraw import build_withdrawable_chains, build_deposit_chains, build_withdraw_fees, build_withdraw_mins
+from sources.gas.client import GasClient
 from services.rewards.merkl_match import build_rebate_lookup, overlay_rebates
 from services.rewards.supply_incentives import overlay_supply_incentives
 from services.pools.validators import classify_pool
@@ -40,12 +41,13 @@ class PoolsIngestor:
     runs; the last good snapshot remains servable.
     """
 
-    def __init__(self, db: SqliteClient, defillama=None, merkl=None, binance=None, aci=None):
+    def __init__(self, db: SqliteClient, defillama=None, merkl=None, binance=None, aci=None, gas=None):
         self.db = db
         self._defillama = defillama  # if None, use DefiLlamaClient() in run_once
         self._merkl = merkl
         self._binance = binance
         self._aci = aci
+        self._gas = gas
 
     async def run(self) -> None:
         """Long-running loop. Sleeps SNAPSHOT_INTERVAL_MIN between ticks."""
@@ -108,14 +110,23 @@ class PoolsIngestor:
             networks = load_binance_networks()
             wmap = build_withdrawable_chains(coins, networks, classes)
             dmap = build_deposit_chains(coins, networks, classes)
+            fees = build_withdraw_fees(coins, networks, classes)
+            mins = build_withdraw_mins(coins, networks, classes)
             cache_path = Path(settings.BINANCE_WITHDRAW_CACHE)
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(json.dumps({
                 "withdraw": {k: sorted(v) for k, v in wmap.items()},
                 "deposit": {k: sorted(v) for k, v in dmap.items()},
+                "fees": fees,
+                "mins": mins,
             }))
         except Exception:
             log.exception("[Ingestor] binance withdraw-map fetch failed (non-fatal)")
+
+        try:
+            await self._refresh_gas_cache(ts)
+        except Exception:
+            log.exception("[Ingestor] gas price fetch failed (non-fatal)")
 
         # Persist the ACI map as a JSON cache for read-time supply tagging (guarded).
         try:
@@ -138,6 +149,47 @@ class PoolsIngestor:
         log.info("[Ingestor] ingested %d in-scope pools (of %d joined, %d merkl rebates)",
                  n, len(joined), len(rebates))
         return n
+
+    async def _refresh_gas_cache(self, ts: int) -> None:
+        """Gas + coin prices -> data/gas_prices.json. Last-known-good: a failed fetch
+        never clobbers the previous cache; a missing chain carries its previous
+        entry forward marked stale (read side shows the cost, flags it)."""
+        gcfg = load_gas_config()
+        gas = self._gas or GasClient()
+        async with gas:
+            wei_map = await gas.fetch_gas_prices(gcfg["rpcs"])
+            ids = sorted({i for i in gcfg["native_coin"].values()} |
+                         {i for i in gcfg["class_coin"].values() if i})
+            coin_usd = await gas.fetch_coin_prices(ids)
+        prev: dict = {}
+        try:
+            prev = json.loads(Path(settings.GAS_PRICES_CACHE).read_text())
+        except Exception:
+            pass
+        chains_cfg = load_chains()["chains"]
+        out_chains: dict = {}
+        for chain, ccfg in chains_cfg.items():
+            wei = wei_map.get(chain)
+            native = coin_usd.get(gcfg["native_coin"].get(chain, ""))
+            if wei is not None and native is not None:
+                out_chains[chain] = {"usd_per_gas": wei * native / 1e18,
+                                     "flat_usd": ccfg.get("gas_per_tx"), "stale": False}
+            elif chain in prev.get("chains", {}):
+                entry = dict(prev["chains"][chain])
+                entry["stale"] = True
+                out_chains[chain] = entry
+            else:
+                out_chains[chain] = {"usd_per_gas": None,
+                                     "flat_usd": ccfg.get("gas_per_tx"), "stale": True}
+        class_usd = {cls: (coin_usd.get(cid) if cid else 1.0)
+                     for cls, cid in gcfg["class_coin"].items()}
+        for cls, px in list(class_usd.items()):     # carry stale class prices forward
+            if px is None:
+                class_usd[cls] = prev.get("class_usd", {}).get(cls)
+        gpath = Path(settings.GAS_PRICES_CACHE)
+        gpath.parent.mkdir(parents=True, exist_ok=True)
+        gpath.write_text(json.dumps({"fetched_at": ts, "chains": out_chains,
+                                     "class_usd": class_usd}))
 
     def _filter(self, pools: list[dict]) -> list[dict]:
         """Apply scope filters: TVL, stable symbol, chain not blacklisted (default: nothing blacklisted)."""

@@ -415,3 +415,117 @@ async def test_missing_categories_cache_fails_open(app, tmp_path, monkeypatch):
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         body = (await ac.get("/api/codee/routes/passive")).json()
     assert body[0]["actionable"] is True           # fail-open: no data, no judgement
+
+
+# ---------------------------------------------------------------------------
+# Task 7 (mirror): cost fields on multihop + passive routes
+# ---------------------------------------------------------------------------
+
+async def test_multihop_routes_carry_cost_fields(app, tmp_path, monkeypatch):
+    """Cost fields are additive; with caches present they are populated.
+
+    Seeded universe mirrors test_multihop_endpoint_returns_paths:
+      ChainA: aave-v3 USDC supply 10%, WETH borrow 2%, LTV 0.80
+      ChainA: aave-v3 WETH supply 0.5%
+      ChainB: aave-v3 WETH supply 5%, borrow 3%, LTV 0.80
+    withdraw=USDC→ChainA, deposit=ETH→ChainA  → 2-hop path exists.
+
+    min_capital derivation:
+      USDC entry bridge: mins["USDC"]["ChainA"] * 1.0 / 1.0 = 5.0
+      ETH transit to ChainA (frac = per_iter_ltv(0.80) = 0.75):
+          mins["ETH"]["ChainA"] * 2000.0 / 0.75 ≈ 2.67
+      max → 5.0  (USDC entry leg is binding)
+    """
+    import time, json as _json
+    from config.config import settings
+    app_, db = app
+    bw = tmp_path / "bw.json"
+    bw.write_text(_json.dumps({
+        "withdraw": {"USDC": ["ChainA"], "ETH": ["ChainB"], "USDT": [], "BTC": []},
+        "deposit":  {"USDC": ["ChainA"], "ETH": ["ChainA"], "USDT": [], "BTC": []},
+        "fees": {"USDC": {"ChainA": 0.5}, "ETH": {"ChainA": 0.0001, "ChainB": 0.0001}},
+        "mins": {"USDC": {"ChainA": 5.0}, "ETH": {"ChainA": 0.001, "ChainB": 0.001}},
+    }))
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(bw), raising=False)
+    gp = tmp_path / "gas_prices.json"
+    gp.write_text(_json.dumps({"fetched_at": 1, "chains": {
+        "ChainA": {"usd_per_gas": 1e-7, "flat_usd": 0.01, "stale": False},
+        "ChainB": {"usd_per_gas": 1e-7, "flat_usd": 0.01, "stale": False}},
+        "class_usd": {"USDC": 1.0, "USDT": 1.0, "ETH": 2000.0, "BTC": 65000.0}}))
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(gp), raising=False)
+    monkeypatch.setattr(settings, "ACI_INCENTIVES_CACHE", str(tmp_path / "none.json"), raising=False)
+    now = int(time.time())
+    rows = [("a1", "ChainA", "aave-v3", "USDC", 4e6, 10.0, 4.0, 0.80),
+            ("a2", "ChainA", "aave-v3", "WETH", 3e6, 0.5, 2.0, 0.80),
+            ("b1", "ChainB", "aave-v3", "WETH", 2e6, 5.0, 3.0, 0.80)]
+    for pid, ch, pr, sym, tvl, sup, bor, ltv in rows:
+        await db.execute("""INSERT INTO pools_snapshot
+            (pool_id,chain,project,symbol,tvl_usd,supply_apy_base,borrow_apr_base,ltv,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (pid, ch, pr, sym, tvl, sup, bor, ltv, now))
+    transport = ASGITransport(app=app_)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.get("/api/codee/routes/multihop?capital=USDC")
+    assert resp.status_code == 200
+    routes = resp.json()
+    assert routes
+    r = routes[0]
+    for f in ("cost_entry_usd", "cost_exit_usd", "cost_cycle_usd",
+              "min_capital_usd", "cost_stale", "cost_breakdown"):
+        assert f in r
+    multi = [x for x in routes if x["hops"] >= 2]
+    if multi:
+        assert multi[0]["cost_cycle_usd"] > 0
+        assert any(l["kind"] == "bridge" for l in multi[0]["cost_breakdown"])
+        assert multi[0]["min_capital_usd"] == pytest.approx(5.0)
+
+
+async def test_multihop_cost_none_when_caches_absent(app, tmp_path, monkeypatch):
+    """No gas cache at all -> cost_stale=True but routes still listed (fail-open)."""
+    import time, json as _json
+    from config.config import settings
+    app_, db = app
+    bw = tmp_path / "bw.json"
+    bw.write_text(_json.dumps({
+        "withdraw": {"USDC": ["ChainA"], "ETH": ["ChainB"]},
+        "deposit":  {"USDC": ["ChainA"], "ETH": ["ChainA"]},
+    }))
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(bw), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "nope.json"), raising=False)
+    monkeypatch.setattr(settings, "ACI_INCENTIVES_CACHE", str(tmp_path / "none.json"), raising=False)
+    now = int(time.time())
+    rows = [("a1", "ChainA", "aave-v3", "USDC", 4e6, 10.0, 4.0, 0.80),
+            ("a2", "ChainA", "aave-v3", "WETH", 3e6, 0.5, 2.0, 0.80),
+            ("b1", "ChainB", "aave-v3", "WETH", 2e6, 5.0, 3.0, 0.80)]
+    for pid, ch, pr, sym, tvl, sup, bor, ltv in rows:
+        await db.execute("""INSERT INTO pools_snapshot
+            (pool_id,chain,project,symbol,tvl_usd,supply_apy_base,borrow_apr_base,ltv,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (pid, ch, pr, sym, tvl, sup, bor, ltv, now))
+    transport = ASGITransport(app=app_)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.get("/api/codee/routes/multihop?capital=USDC")
+    assert resp.status_code == 200
+    routes = resp.json()
+    assert routes                       # never hidden on missing cost data
+    assert routes[0]["cost_stale"] is True
+
+
+async def test_passive_routes_carry_cost_fields(app, tmp_path, monkeypatch):
+    """cost_cycle_usd key is present on every passive route (may be None if no caches).
+    Both cost caches are isolated to absent paths so cost_stale must be True."""
+    import time
+    from config.config import settings
+    app_, db = app
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "nope.json"), raising=False)
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "nope2.json"), raising=False)
+    now = int(time.time())
+    await db.execute("""INSERT INTO pools_snapshot
+        (pool_id,chain,project,symbol,tvl_usd,supply_apy_base,updated_at)
+        VALUES ('p1','BSC','aave-v3','USDC',5e6,8.0,?)""", (now,))
+    transport = ASGITransport(app=app_)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.get("/api/codee/routes/passive")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body
+    assert "cost_cycle_usd" in body[0]
+    assert resp.json()[0]["cost_stale"] is True
