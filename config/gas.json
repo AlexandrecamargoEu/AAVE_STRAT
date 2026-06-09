@@ -15,7 +15,10 @@
     "Mantle":     ["https://rpc.mantle.xyz", "https://mantle-rpc.publicnode.com"],
     "Linea":      ["https://rpc.linea.build", "https://linea-rpc.publicnode.com"],
     "Scroll":     ["https://rpc.scroll.io", "https://scroll-rpc.publicnode.com"],
-    "Sonic":      ["https://rpc.soniclabs.com", "https://sonic-rpc.publicnode.com"]
+    "Sonic":      ["https://rpc.soniclabs.com", "https://sonic-rpc.publicnode.com"],
+    "Celo":       ["https://forno.celo.org", "https://celo.drpc.org"],
+    "Opbnb":      ["https://opbnb-mainnet-rpc.bnbchain.org", "https://opbnb-rpc.publicnode.com"],
+    "ZKsync Era": ["https://mainnet.era.zksync.io", "https://zksync.drpc.org"]
   },
   "native_coin": {
     "Ethereum": "coingecko:ethereum", "Base": "coingecko:ethereum",
@@ -24,7 +27,8 @@
     "Linea": "coingecko:ethereum", "Scroll": "coingecko:ethereum",
     "BSC": "coingecko:binancecoin", "Polygon": "coingecko:polygon-ecosystem-token",
     "Avalanche": "coingecko:avalanche-2", "Mantle": "coingecko:mantle",
-    "Sonic": "coingecko:sonic-3"
+    "Sonic": "coingecko:sonic-3", "Celo": "coingecko:celo",
+    "Opbnb": "coingecko:binancecoin", "ZKsync Era": "coingecko:ethereum"
   },
   "class_coin": {
     "USDC": null, "USDT": null,

@@ -81,6 +81,18 @@ def test_load_gas_config_shape():
     assert cfg["class_coin"]["BTC"] == "coingecko:bitcoin"
 
 
+def test_binance_bridgeable_evm_chains_have_gas_coverage():
+    """Chains routes can bridge to via Binance must be priceable, else any route
+    touching them yields cost=null (Paul, 09-jun: Celo route showed Cost '—' because
+    Celo had no gas config though its pools were in scope)."""
+    from config.config import load_gas_config, load_chains
+    g = load_gas_config(); chains = load_chains()["chains"]
+    for ch in ("Celo", "Opbnb", "ZKsync Era"):
+        assert ch in g["rpcs"], f"{ch} missing from gas.json rpcs"
+        assert ch in g["native_coin"], f"{ch} missing from gas.json native_coin"
+        assert ch in chains, f"{ch} missing from chains.json flat fallback"
+
+
 def test_settings_has_gas_cache_path():
     from config.config import Settings
     # Check the class-level default, not the singleton (which may be patched by autouse fixture).

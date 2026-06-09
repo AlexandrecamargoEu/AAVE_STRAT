@@ -17,6 +17,9 @@
     "Tron":        { "gas_per_tx": 3.00, "bridge_cost_usd": 1.00, "excluded": false },
     "Sonic":       { "gas_per_tx": 0.01, "bridge_cost_usd": null, "excluded": false },
     "Plasma":      { "gas_per_tx": 0.01, "bridge_cost_usd": null, "excluded": false },
-    "Canto":       { "gas_per_tx": 0.05, "bridge_cost_usd": null, "excluded": false }
+    "Canto":       { "gas_per_tx": 0.05, "bridge_cost_usd": null, "excluded": false },
+    "Celo":        { "gas_per_tx": 0.02, "bridge_cost_usd": null, "excluded": false },
+    "Opbnb":       { "gas_per_tx": 0.01, "bridge_cost_usd": null, "excluded": false },
+    "ZKsync Era":  { "gas_per_tx": 0.02, "bridge_cost_usd": null, "excluded": false }
   }
 }
