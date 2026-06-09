@@ -118,6 +118,24 @@ async def test_ingestor_keeps_tether_glyph_symbol(db):
     assert row == ("USD₮",)   # original ticker kept for display, not rewritten to USDT
 
 
+async def test_ingestor_keeps_celo_native_stables(db):
+    """CUSD/CEUR (Mento Celo stables) + USDM (Mountain USD) are now in scope —
+    they unlock moola-market and Aave Celo USDM that were silently dropped before
+    (Paul coverage report, 09-jun). Exotic regional stables (CKES) stay out."""
+    supply = [
+        _supply_pool("c1", "Celo", "moola-market", "CUSD", base=0.5, tvl=560_000),
+        _supply_pool("c2", "Celo", "moola-market", "CEUR", base=1.1, tvl=276_000),
+        _supply_pool("c3", "Celo", "aave-v3", "USDM", base=2.47, tvl=96_000),
+        _supply_pool("c4", "Celo", "uniswap-v3", "CKES", base=0.1, tvl=129_000),  # not listed -> dropped
+    ]
+    borrow = [_borrow_pool("c1"), _borrow_pool("c2"), _borrow_pool("c3"), _borrow_pool("c4")]
+    ing = PoolsIngestor(db, StubDefiLlama(supply, borrow), StubMerkl([]))
+    n = await ing.run_once(ts=1716800000)
+    assert n == 3  # CUSD + CEUR + USDM kept; CKES (not a tracked stable) dropped
+    rows = await db.fetch_all("SELECT symbol FROM pools_snapshot ORDER BY pool_id")
+    assert rows == [("CUSD",), ("CEUR",), ("USDM",)]
+
+
 async def test_ingestor_flags_lav_uncertain_for_unknown_token_project(db):
     """A pool from an unknown project (no primary_reward in config/projects.json)
     or whose primary_reward isn't in lav_buckets.json should be flagged lav_uncertain=1."""
