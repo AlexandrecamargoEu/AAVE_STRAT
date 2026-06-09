@@ -136,6 +136,17 @@ async def test_ingestor_keeps_celo_native_stables(db):
     assert rows == [("CUSD",), ("CEUR",), ("USDM",)]
 
 
+async def test_ingestor_keeps_eurc(db):
+    """EURC (Circle Euro Coin) — major EUR stablecoin on Aave across many chains,
+    previously dropped because it wasn't a tracked symbol (sweep 09-jun)."""
+    supply = [_supply_pool("eu1", "Base", "aave-v3", "EURC", base=1.82, tvl=10_000_000)]
+    borrow = [_borrow_pool("eu1", base=3.0)]
+    ing = PoolsIngestor(db, StubDefiLlama(supply, borrow), StubMerkl([]))
+    n = await ing.run_once(ts=1716800000)
+    assert n == 1
+    assert await db.fetch_all("SELECT symbol FROM pools_snapshot") == [("EURC",)]
+
+
 async def test_ingestor_flags_lav_uncertain_for_unknown_token_project(db):
     """A pool from an unknown project (no primary_reward in config/projects.json)
     or whose primary_reward isn't in lav_buckets.json should be flagged lav_uncertain=1."""
