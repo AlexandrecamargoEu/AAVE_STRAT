@@ -92,6 +92,11 @@ def load_gas_config() -> dict:
 
 
 @lru_cache(maxsize=1)
+def load_dex_types() -> dict:
+    return _load_json("dex_types.json")
+
+
+@lru_cache(maxsize=1)
 def _ticker_to_class() -> dict[str, str]:
     rev = {}
     for cls, tickers in load_asset_classes().items():

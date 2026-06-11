@@ -77,3 +77,18 @@ CREATE TABLE IF NOT EXISTS reward_token_prices (
     PRIMARY KEY (token_id, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_prices_symbol_ts ON reward_token_prices(symbol, ts);
+
+CREATE TABLE IF NOT EXISTS dex_pools_snapshot (
+  pool_id    TEXT PRIMARY KEY,
+  chain      TEXT NOT NULL,
+  project    TEXT NOT NULL,
+  symbol     TEXT NOT NULL,
+  pool_type  TEXT NOT NULL,
+  fee_pct    REAL,
+  tvl_usd    REAL NOT NULL,
+  volume_1d  REAL,
+  volume_7d  REAL,
+  apy_base   REAL,
+  cex_match  TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);

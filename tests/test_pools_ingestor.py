@@ -372,3 +372,95 @@ async def test_ingestor_gas_partial_miss_carries_previous_entry_stale(db, tmp_pa
     assert saved["chains"]["Base"]["usd_per_gas"] == 1e-11   # carried forward
     assert saved["chains"]["Base"]["stale"] is True
     assert saved["fetched_at"] == 1716800000                 # file WAS rewritten
+
+
+async def test_ingestor_caches_full_binance_coin_list(db, tmp_path, monkeypatch):
+    import json as _json
+    from config.config import settings
+    cache = tmp_path / "bw.json"
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(cache), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    coins = [{"coin": "USDT", "networkList": []}, {"coin": "PEPE", "networkList": []}]
+    ing = PoolsIngestor(db, StubDefiLlama([_supply_pool("e1", "Base", "aave-v3", "USDC", tvl=5e6)],
+                                          [_borrow_pool("e1")]),
+                        StubMerkl([]), binance=StubBinance(coins), gas=StubGas())
+    await ing.run_once(ts=1716800000)
+    saved = _json.loads(cache.read_text())
+    assert saved["coins"] == ["PEPE", "USDT"]
+
+
+def _dex_pool(uuid, chain, project, symbol, tvl=500_000, vol1=120_000, vol7=800_000,
+              meta="0.3%", apy=12.5):
+    return {"pool": uuid, "chain": chain, "project": project, "symbol": symbol,
+            "tvlUsd": tvl, "volumeUsd1d": vol1, "volumeUsd7d": vol7,
+            "poolMeta": meta, "apyBase": apy, "apyReward": None}
+
+
+class StubDefiLlamaCats(StubDefiLlama):
+    """StubDefiLlama with a per-instance protocol-categories dict."""
+    def __init__(self, supply, borrow, cats):
+        super().__init__(supply, borrow)
+        self.categories = cats
+
+
+async def test_ingestor_writes_dex_snapshot(db, tmp_path, monkeypatch):
+    from config.config import settings
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "pc.json"), raising=False)
+    supply = [
+        _supply_pool("l1", "Base", "aave-v3", "USDC", tvl=5e6),          # lending, NOT in dex table
+        _dex_pool("d1", "Base", "uniswap-v3", "WETH-USDC"),
+        _dex_pool("d2", "Solana", "raydium-amm", "SOL-FOO", meta="Standard - 4"),
+        _dex_pool("d3", "Base", "uniswap-v3", "TINY-PAIR", tvl=5_000),   # under $10k floor
+    ]
+    cats = {"uniswap-v3": "Dexes", "raydium-amm": "Dexes", "aave-v3": "Lending"}
+    coins = [{"coin": "ETH", "networkList": []}, {"coin": "USDC", "networkList": []},
+             {"coin": "SOL", "networkList": []}]
+    ing = PoolsIngestor(db, StubDefiLlamaCats(supply, [_borrow_pool("l1")], cats),
+                        StubMerkl([]), binance=StubBinance(coins), gas=StubGas())
+    await ing.run_once(ts=1716800000)
+    rows = await db.fetch_all(
+        "SELECT pool_id, pool_type, fee_pct, cex_match, volume_1d FROM dex_pools_snapshot ORDER BY pool_id")
+    assert rows == [("d1", "CL", 0.3, "full", 120_000.0),
+                    ("d2", "AMM", None, "partial", 120_000.0)]
+
+
+async def test_dex_snapshot_replaced_per_tick_and_skipped_without_categories(db, tmp_path, monkeypatch):
+    from config.config import settings
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "pc.json"), raising=False)
+    cats = {"uniswap-v3": "Dexes"}
+    mk = lambda dex: StubDefiLlamaCats([_supply_pool("l1", "Base", "aave-v3", "USDC", tvl=5e6)] + dex,
+                                       [_borrow_pool("l1")], cats)
+    ing = PoolsIngestor(db, mk([_dex_pool("d1", "Base", "uniswap-v3", "WETH-USDC")]),
+                        StubMerkl([]), gas=StubGas())
+    await ing.run_once(ts=1)
+    # tick 2: d1 vanished, d9 appeared -> table fully replaced
+    ing2 = PoolsIngestor(db, mk([_dex_pool("d9", "Base", "uniswap-v3", "WBTC-USDC")]),
+                         StubMerkl([]), gas=StubGas())
+    await ing2.run_once(ts=2)
+    rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot")
+    assert rows == [("d9",)]
+    # tick 3: categories empty -> step SKIPPED, previous table kept (fail-open)
+    ing3 = PoolsIngestor(db, StubDefiLlamaCats([_dex_pool("dX", "Base", "uniswap-v3", "A-B")],
+                                               [], {}),
+                         StubMerkl([]), gas=StubGas())
+    await ing3.run_once(ts=3)
+    rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot")
+    assert rows == [("d9",)]
+
+
+async def test_dex_category_variant_spellings_accepted(db, tmp_path, monkeypatch):
+    """dex_types.json accepts 'Dexes'/'Dexs'/'DEX' — guard the variant spellings."""
+    from config.config import settings
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "pc.json"), raising=False)
+    ing = PoolsIngestor(db, StubDefiLlamaCats([_dex_pool("v1", "BSC", "pancakeswap-amm-v3", "WBNB-USDT")],
+                                              [], {"pancakeswap-amm-v3": "Dexs"}),
+                        StubMerkl([]), gas=StubGas())
+    await ing.run_once(ts=1)
+    rows = await db.fetch_all("SELECT pool_id, pool_type FROM dex_pools_snapshot")
+    assert rows == [("v1", "CL")]

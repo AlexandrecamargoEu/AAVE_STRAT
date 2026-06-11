@@ -529,3 +529,22 @@ async def test_passive_routes_carry_cost_fields(app, tmp_path, monkeypatch):
     assert body
     assert "cost_cycle_usd" in body[0]
     assert resp.json()[0]["cost_stale"] is True
+
+
+async def test_dex_pools_endpoint_sorted_by_volume_nulls_last(app):
+    app_, db = app
+    await db.executemany(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        [("a", "Base", "uniswap-v3", "WETH-USDC", "CL", 0.05, 9e7, 1e8, 9e8, 114.4, "full", 1),
+         ("b", "Solana", "raydium-amm", "SOL-USDC", "AMM", None, 5e6, 2e8, 1e9, 30.0, "full", 1),
+         ("c", "Base", "uniswap-v2", "FOO-BAR", "AMM", None, 2e5, None, None, 1.0, "none", 1)])
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        resp = await cli.get("/api/codee/dex/pools")
+    assert resp.status_code == 200
+    rows = resp.json()
+    assert [r["pool_id"] for r in rows] == ["b", "a", "c"]   # vol desc, null last
+    r = rows[1]
+    assert r["fee_pct"] == 0.05 and r["pool_type"] == "CL" and r["cex_match"] == "full"
+    assert rows[2]["volume_1d"] is None and rows[2]["fee_pct"] is None

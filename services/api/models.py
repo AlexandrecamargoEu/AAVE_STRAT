@@ -149,3 +149,19 @@ class MultiHopRoute(BaseModel):
     min_capital_usd: float | None = None   # smallest capital Binance physically moves (withdrawMin/fraction)
     cost_stale: bool = False               # any component from last-known-good / flat fallback
     cost_breakdown: list[CostLegModel] = []
+
+
+class DexPool(BaseModel):
+    """One DEX pair pool (dex<->cex radar)."""
+    pool_id: str
+    chain: str
+    project: str
+    symbol: str                  # the pair, e.g. WETH-USDC
+    pool_type: str               # CL | AMM | StableSwap | Weighted | LB | ?
+    fee_pct: float | None        # trading fee tier; None = protocol doesn't expose it
+    tvl_usd: float
+    volume_1d: float | None
+    volume_7d: float | None
+    apy_base: float | None       # fee APY (DefiLlama, trading fees only)
+    cex_match: str               # full | partial | none | ?
+    updated_at: int

@@ -98,3 +98,12 @@ def test_settings_has_gas_cache_path():
     # Check the class-level default, not the singleton (which may be patched by autouse fixture).
     default = Settings.model_fields["GAS_PRICES_CACHE"].default
     assert default is not None and str(default).endswith("gas_prices.json")
+
+
+def test_load_dex_types_shape():
+    from config.config import load_dex_types
+    cfg = load_dex_types()
+    assert cfg["type_by_project"]["uniswap-v3"] == "CL"
+    assert cfg["meta_markers"]["Concentrated"] == "CL"
+    assert cfg["wrapper_map"]["WETH"] == "ETH"
+    assert "Dexes" in cfg["dex_categories"]
