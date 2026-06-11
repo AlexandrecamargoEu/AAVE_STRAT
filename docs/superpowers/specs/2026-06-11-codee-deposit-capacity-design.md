@@ -106,8 +106,9 @@ Output flag `estimated = (tier == 2)` drives the `~` marker.
 Function signature (pure, injected tables, no I/O):
 
 ```python
-def deposit_capacity(pool: dict, *, aave_family: set[str], kinks: dict,
-                     asset_class_fn, stable_fn) -> CapacityResult | None
+def deposit_capacity(pool: dict, effective_apy: float, *, aave_family: set[str],
+                     kinks: dict, stable_fn) -> CapacityResult | None
+# volatile = not stable_fn(symbol); no separate asset_class lookup needed
 # CapacityResult(capacity_usd: float, mode: str, estimated: bool)   # mode: modeled|upper_bound
 ```
 
@@ -151,7 +152,9 @@ Pure module (`tests/test_capacity.py`):
 - Pure-reward pool (s₀=0): linear dilution formula.
 - Tier 2 project → `estimated=True` and kink .80 branch test.
 - Null paths: missing S/B → None; e₀ ≤ 1 → None; u₀=0 → None.
-- Conservativeness invariant: for the same pool, tier-2 capacity ≤ tier-1 capacity.
+- Conservativeness is in the MODE, not the value: a pool with u₀ between 0.80 and 0.90
+  reports `modeled` under tier 1 but `upper_bound` under tier 2 (the `<` marker is the
+  conservative signal — the numeric bound itself may exceed the tier-1 modeled value).
 
 API test: passive response carries the 4 new fields; pool without borrow data → capacity
 None, route still listed. Golden test untouched (additive fields).
