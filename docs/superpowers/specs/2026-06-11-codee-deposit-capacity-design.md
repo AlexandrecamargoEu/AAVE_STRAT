@@ -126,14 +126,20 @@ analyzer stays untouched. The effective APY fed to the math is the route's `effe
 
 ## UI (VT `web/index.html`, Passive view)
 
-- New right-aligned column **`Cap −1%`** after `Liquidity`:
-  `$48M` (modeled tier 1) · `~$30k` (tier 2, tooltip "estimate — interest-rate curve not
+- Passive's `Liquidity` column header renames to **`Avail.`** (the value is unchanged:
+  withdrawable liquidity) — the ambiguous header was the root of Paul's confusion; other
+  tabs and the slider label stay as they are.
+- New right-aligned column **`Cap −1%`** after `Avail.`:
+  `$21M` (modeled tier 1) · `~$30k` (tier 2, tooltip "estimate — interest-rate curve not
   verified") · `<$20k` (upper bound, amber — "above the rate-curve kink; true capacity is
-  lower") · `—` (not computable).
+  lower") · `—` (not computable). When upper-bound and tier-2 combine, the `<` prefix wins
+  the cell and the tooltip carries both caveats.
 - Expandable panel, VIABILITY block gains two lines above the capital input:
   `Deposited` and `Deposit capacity (−1pp APY)`.
 - Capital input: when typed capital > capacity, the input and a hint turn warn-red
-  ("rate impact > 1%"). Pure JS, same recalc-on-keystroke path as payback/drag.
+  ("rate impact > 1%"). Fires for both modes (in `upper_bound` mode the true capacity is
+  even lower, so the warning is a fortiori correct); no warning when capacity is None.
+  Pure JS, same recalc-on-keystroke path as payback/drag.
 - Formatting reuses `codeeFmtTvl`-style abbreviations.
 
 ## Testing (TDD, offline, hand-computed)
