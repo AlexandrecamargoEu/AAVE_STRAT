@@ -348,8 +348,12 @@ async def routes_multihop(db: SqliteClient = Depends(get_db),
 
 
 @router.get("/dex/pools", response_model=list[DexPool])
-async def dex_pools(db: SqliteClient = Depends(get_db), limit: int = Query(500, ge=1, le=2000)):
-    """DEX pair pools (dex<->cex radar), volume-1d descending, unknown volume last."""
+async def dex_pools(db: SqliteClient = Depends(get_db), limit: int = Query(500, ge=1, le=20000)):
+    """DEX pair pools (dex<->cex radar), volume-1d descending, unknown volume last.
+
+    le=20000 deliberately exceeds the table size (~10k rows): a top-N-by-volume cut
+    hides the smaller DEXes entirely (measured: top-500 = 19 of 97 DEXes; top-4000
+    = 43) — Paul's 11-jun report. The UI fetches everything and filters client-side."""
     rows = await db.fetch_all("""
         SELECT pool_id, chain, project, symbol, pool_type, fee_pct, tvl_usd,
                volume_1d, volume_7d, apy_base, cex_match, updated_at
