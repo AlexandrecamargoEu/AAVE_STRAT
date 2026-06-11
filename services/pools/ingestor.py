@@ -12,19 +12,20 @@ import logging
 import time
 from pathlib import Path
 
-from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains, load_gas_config
+from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains, load_gas_config, load_dex_types
 from db.sqlite_client import SqliteClient
 from sources.defillama.client import DefiLlamaClient, join_supply_borrow
 from sources.merkl.client import MerklClient
 from sources.aci.client import AciClient
 from sources.aci.parse import parse_merit_aprs
 from sources.binance.client import BinanceClient
-from sources.binance.withdraw import build_withdrawable_chains, build_deposit_chains, build_withdraw_fees, build_withdraw_mins
+from sources.binance.withdraw import build_withdrawable_chains, build_deposit_chains, build_withdraw_fees, build_withdraw_mins, build_coin_set
 from sources.gas.client import GasClient
 from services.rewards.merkl_match import build_rebate_lookup, overlay_rebates
 from services.rewards.supply_incentives import overlay_supply_incentives
 from services.pools.validators import classify_pool
 from services.rewards.lav import is_token_known
+from services.dex.classify import classify_pool_type, parse_fee_pct, cex_match
 from services.pools.snapshot import apply_snapshot
 from services.pools.aggregator import compute_aggregates
 
@@ -119,9 +120,22 @@ class PoolsIngestor:
                 "deposit": {k: sorted(v) for k, v in dmap.items()},
                 "fees": fees,
                 "mins": mins,
+                "coins": build_coin_set(coins),
             }))
         except Exception:
             log.exception("[Ingestor] binance withdraw-map fetch failed (non-fatal)")
+
+        # DEX pair pools -> dex_pools_snapshot (Paul's dex<->cex radar). Second cut
+        # over the SAME DefiLlama payload — zero extra network. Fail-open: any error
+        # (or a missing categories fetch) keeps the previous table and never touches
+        # the lending tick.
+        try:
+            if categories:
+                await self._refresh_dex_snapshot(supply, categories, ts)
+            else:
+                log.warning("[Ingestor] no protocol categories — DEX snapshot kept from last tick")
+        except Exception:
+            log.exception("[Ingestor] DEX snapshot refresh failed (non-fatal)")
 
         try:
             await self._refresh_gas_cache(ts)
@@ -190,6 +204,43 @@ class PoolsIngestor:
         gpath.parent.mkdir(parents=True, exist_ok=True)
         gpath.write_text(json.dumps({"fetched_at": ts, "chains": out_chains,
                                      "class_usd": class_usd}))
+
+    async def _refresh_dex_snapshot(self, supply: list[dict], categories: dict, ts: int) -> None:
+        """DEX pair pools (category Dexes, 'A-B' symbol, TVL >= $10k) classified by
+        type/fee/CEX-pairability and stored replace-per-tick.
+
+        Reads BINANCE_WITHDRAW_CACHE (the coins list written earlier THIS tick) —
+        must stay ordered after the Binance block in run_once."""
+        cfg = load_dex_types()
+        dex_cats = set(cfg["dex_categories"])
+        try:
+            coins = set(json.loads(Path(settings.BINANCE_WITHDRAW_CACHE).read_text()).get("coins") or [])
+        except Exception:
+            coins = set()
+        rows = []
+        for p in supply:
+            if categories.get(p.get("project")) not in dex_cats:
+                continue
+            sym = p.get("symbol") or ""
+            if "-" not in sym:
+                continue
+            if (p.get("tvlUsd") or 0) < 10_000:
+                continue
+            rows.append((
+                p["pool"], p.get("chain") or "", p["project"], sym,
+                classify_pool_type(p["project"], p.get("poolMeta"),
+                                   cfg["type_by_project"], cfg["meta_markers"]),
+                parse_fee_pct(p.get("poolMeta")),
+                float(p.get("tvlUsd") or 0),
+                p.get("volumeUsd1d"), p.get("volumeUsd7d"), p.get("apyBase"),
+                cex_match(sym, coins, cfg["wrapper_map"]), ts,
+            ))
+        await self.db.execute("DELETE FROM dex_pools_snapshot")
+        if rows:
+            await self.db.executemany(
+                "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+                " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     def _filter(self, pools: list[dict]) -> list[dict]:
         """Apply scope filters: TVL, stable symbol, chain not blacklisted (default: nothing blacklisted)."""

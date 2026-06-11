@@ -2,6 +2,12 @@
 No I/O — the signed fetch lives in client.py; this is testable offline."""
 
 
+def build_coin_set(coin_list: list[dict]) -> list[str]:
+    """Sorted list of EVERY Binance coin symbol (~871) — feeds the DEX pair
+    CEX-pairability flag (full/partial/none)."""
+    return sorted({c["coin"] for c in coin_list if c.get("coin")})
+
+
 def build_withdrawable_chains(coin_list: list[dict], network_map: dict, classes: list[str]) -> dict[str, set]:
     """coin_list: raw /sapi/v1/capital/config/getall entries.
     network_map: Binance network code -> DefiLlama chain name.

@@ -1,0 +1,48 @@
+"""Pure DEX-pool classification. NO I/O — analyzer-twin (config dicts injected).
+
+Type: poolMeta markers win over the project-slug map (raydium-amm hosts both
+Concentrated and Standard pools and labels each in poolMeta); unknown -> '?'.
+Markers are PREFIX matches, first match wins — "CL" intentionally covers
+"CL 0.05%"/"CL1 - …" and must stay LAST in meta_markers (longer markers first).
+Fee: only unambiguous percent patterns ("0.3%", "CL 0.05%") — aerodrome's
+"CL1 - 0.00" is tick-spacing-like, dynamic-fee DEXes have nothing: both -> None,
+never guessed. CEX match: fold wrappers (WETH->ETH), then membership in the full
+Binance coin list; empty list (keyless dev) -> '?' for everything."""
+import re
+
+from config.config import normalize_symbol
+
+_FEE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+_MAX_FEE_PCT = 10.0   # fee tiers above this are adapter junk (cetus "100%"), not fees
+
+
+def classify_pool_type(project: str, pool_meta: str | None,
+                       type_by_project: dict, meta_markers: dict) -> str:
+    meta = pool_meta or ""
+    for marker, ptype in meta_markers.items():
+        if meta.startswith(marker):
+            return ptype
+    return type_by_project.get(project, "?")
+
+
+def parse_fee_pct(pool_meta: str | None) -> float | None:
+    if not pool_meta:
+        return None
+    m = _FEE_RE.search(pool_meta)
+    if not m:
+        return None
+    fee = float(m.group(1))
+    return fee if 0 < fee <= _MAX_FEE_PCT else None
+
+
+def cex_match(symbol: str, binance_coins: set, wrapper_map: dict) -> str:
+    if not binance_coins:
+        return "?"
+    legs = [l for l in (symbol or "").split("-") if l]
+    if not legs:
+        return "?"
+    folded = [wrapper_map.get(normalize_symbol(l.strip()), normalize_symbol(l.strip())) for l in legs]
+    hits = sum(1 for f in folded if f in binance_coins)
+    if hits == len(folded):
+        return "full"
+    return "partial" if hits else "none"

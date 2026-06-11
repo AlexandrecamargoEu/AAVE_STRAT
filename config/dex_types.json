@@ -1,0 +1,21 @@
+{
+  "type_by_project": {
+    "uniswap-v3": "CL", "uniswap-v4": "CL", "pancakeswap-amm-v3": "CL",
+    "aerodrome-slipstream": "CL", "orca-dex": "CL", "cetus-clmm": "CL",
+    "sushiswap-v3": "CL", "camelot-v3": "CL", "hyperswap-v3": "CL",
+    "pharaoh-v3": "CL", "ramses-hl": "CL", "shadow-exchange-clmm": "CL",
+    "blackhole-clmm": "CL", "supernova-cl": "CL", "alien-base-v3": "CL",
+    "project-x": "CL",
+    "uniswap-v2": "AMM", "quickswap-dex": "AMM", "aerodrome": "AMM",
+    "raydium-amm": "AMM",
+    "curve-dex": "StableSwap", "mento-v3": "StableSwap",
+    "balancer-v2": "Weighted", "balancer-v3": "Weighted",
+    "joe-v2.1": "LB", "joe-v2.2": "LB"
+  },
+  "meta_markers": { "Concentrated": "CL", "Standard": "AMM", "CL": "CL" },
+  "wrapper_map": { "WETH": "ETH", "WBTC": "BTC", "BTCB": "BTC", "BTC.B": "BTC",
+                   "CBBTC": "BTC", "CBETH": "ETH", "WSTETH": "ETH", "STETH": "ETH",
+                   "WBNB": "BNB", "WAVAX": "AVAX", "WMATIC": "POL", "WPOL": "POL",
+                   "WSOL": "SOL", "USDBC": "USDC", "USDC.E": "USDC", "USDT.E": "USDT" },
+  "dex_categories": ["Dexes", "Dexs", "DEX"]
+}

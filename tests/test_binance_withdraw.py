@@ -63,3 +63,10 @@ def test_fees_tolerate_missing_fields():
     raw = [{"coin": "USDT", "networkList": [{"network": "ETH", "withdrawEnable": True}]}]
     assert build_withdraw_fees(raw, NETMAP, CLASSES)["USDT"] == {}   # no fee field -> skipped
     assert build_withdraw_mins(raw, NETMAP, CLASSES)["USDT"] == {}
+
+
+from sources.binance.withdraw import build_coin_set
+
+def test_build_coin_set_collects_all_symbols():
+    raw = [{"coin": "BTC"}, {"coin": "PEPE"}, {"coin": None}, {}]
+    assert build_coin_set(raw) == ["BTC", "PEPE"]   # sorted, falsy skipped
