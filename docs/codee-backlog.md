@@ -5,6 +5,28 @@ Ordered by recommended priority. Status: `todo` unless noted.
 
 ---
 
+## DEX Pools radar — **✅ DONE + DEPLOYED (11-jun-2026, server HEAD 7610653)**
+
+Paul's priority request (11-jun, over any lending feature): overview of DEX pair pools for
+dex↔cex strategy selection (Guto). Shipped: `dex_pools_snapshot` (replace per tick, second
+cut over the already-fetched DefiLlama payload — zero extra network), pure
+`services/dex/classify.py` (type via slug map + poolMeta markers; fee via unambiguous `%`
+only; CEX-pairability vs the full ~871-coin Binance list with wrapper folding), endpoint
+`GET /api/codee/dex/pools` (vol-1d desc), "DEX Pools" sub-tab with CEX icons ✓/◐/✗/? +
+"CEX-pairable only" toggle. Spec `2026-06-11-codee-dex-pools-design.md`, plan
+`2026-06-11-codee-dex-pools.md`. Live top rows: fluid-dex USDC-USDT $125M/d, aerodrome
+WETH-USDC $109M/d, orca SOL-USDC $108M/d — flags sane (SPACEX-USDC=partial).
+**Backlog follow-ups:** DEX staleness signal in /health + tab banner; DEX-vs-CEX price
+spread per pair (natural step 2 for Guto); vol/TVL ratio column; type filter dropdown.
+
+## Deposit capacity @ −1pp APY — **spec'd + planned, PARKED behind DEX radar (Paul's call)**
+
+Paul's metric ("how much can we deposit with APY only moving 1%"). Spec
+`2026-06-11-codee-deposit-capacity-design.md`, plan `2026-06-11-codee-deposit-capacity.md`
+— ready to execute when prioritized. Anchors: GHO/Avax <$20k vs USDtb/ETH ~$21M.
+
+---
+
 ## T0 — Symbol normalization (₮ glyph + variants) — **quick win, high impact**
 
 **Status:** ✅ DONE + DEPLOYED (31-mai-2026, both repos, server HEAD cbf23a4; in-scope 824→849, 10 USD₮/USD₮0 pools recovered incl. Xlayer $49M) · **Effort:** small · **Priority:** 1
