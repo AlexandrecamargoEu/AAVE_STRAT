@@ -368,8 +368,9 @@ async def dex_pools(db: SqliteClient = Depends(get_db), limit: int = Query(500, 
 
 @router.get("/dex/protocol-volumes")
 async def dex_protocol_volumes() -> dict:
-    """Protocol-level 24h volume per dex project (DefiLlama overview) — the grouped
-    view's fallback where per-pool volume is unavailable. {} when cache absent."""
+    """Protocol-level volume per dex project (DefiLlama overview), shape
+    {project: {"d1": 24h, "d7": 7d}} — the grouped view's fallback where
+    per-pool volume is unavailable. {} when cache absent."""
     try:
         return json.loads(Path(settings.DEX_PROTOCOL_VOLUMES_CACHE).read_text())
     except Exception:

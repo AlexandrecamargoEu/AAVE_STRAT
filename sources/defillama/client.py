@@ -55,7 +55,7 @@ class DefiLlamaClient:
     async def fetch_dex_volumes(self) -> list[dict]:
         """Protocol-level 24h DEX volumes (DefiLlama's overview product — the number
         the SITE shows per protocol; the yields feed has no per-pool volume for many
-        DEXes). Entries carry name/total24h. [] on unexpected shape."""
+        DEXes). Entries carry name/total24h/total7d. [] on unexpected shape."""
         assert self._session is not None, "use as async context manager"
         async with self._session.get(OVERVIEW_DEXS_URL) as resp:
             resp.raise_for_status()

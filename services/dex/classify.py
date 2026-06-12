@@ -47,33 +47,34 @@ def family_covered(dex_id: str, families: list[str]) -> bool:
 
 
 def resolve_protocol_volumes(overview_protocols: list[dict], our_projects: list[str]) -> dict:
-    """{our project slug: protocol-level 24h volume} from DefiLlama overview/dexs.
+    """{our project slug: {"d1": 24h vol, "d7": 7d vol}} from DefiLlama overview/dexs.
 
     The yields feed has no per-pool volume for many DEXes (dedust, curve, orca…);
     the overview product carries the PROTOCOL aggregate under a display name.
     Fuzzy match on alnum-stripped names: exact, then with a trailing 'dex'
     dropped, then prefix containment (>=4 chars, longest candidate wins).
-    No match or null volume -> absent (advisory display data, never guessed)."""
+    No match, or both windows null -> absent (advisory display data, never
+    guessed); a single missing window stays None."""
     def strip(x):
         return re.sub(r"[^a-z0-9]", "", (x or "").lower())
 
     by_name = {}
     for p in overview_protocols:
         n = strip(p.get("name"))
-        vol = p.get("total24h")
-        if n and vol is not None:
-            by_name[n] = vol
+        vols = {"d1": p.get("total24h"), "d7": p.get("total7d")}
+        if n and (vols["d1"] is not None or vols["d7"] is not None):
+            by_name[n] = vols
     out = {}
     for proj in our_projects:
         sp = strip(proj)
         candidates = []
-        for n, vol in by_name.items():
+        for n, vols in by_name.items():
             if sp == n or sp.removesuffix("dex") == n or sp == n.removesuffix("dex"):
-                candidates.append((2, len(n), vol))
+                candidates.append((2, len(n), n))
             elif len(min(sp, n, key=len)) >= 4 and (sp.startswith(n) or n.startswith(sp)):
-                candidates.append((1, len(n), vol))
+                candidates.append((1, len(n), n))
         if candidates:
-            out[proj] = max(candidates)[2]
+            out[proj] = by_name[max(candidates)[2]]
     return out
 
 

@@ -656,7 +656,7 @@ async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, m
 
     class StubDLVol(StubDefiLlamaCats):
         async def fetch_dex_volumes(self):
-            return [{"name": "Uniswap V3", "total24h": 631000000},
+            return [{"name": "Uniswap V3", "total24h": 631000000, "total7d": 4200000000},
                     {"name": "DeDust", "total24h": 920857}]
 
     ing = PoolsIngestor(db, StubDLVol([_dex_pool("d1", "Base", "uniswap-v3", "WETH-USDC")],
@@ -664,5 +664,5 @@ async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, m
                         StubMerkl([]), gas=StubGas())
     await ing.run_once(ts=5)
     saved = _json.loads(cache.read_text())
-    assert saved["uniswap-v3"] == 631000000        # resolved to our slug
+    assert saved["uniswap-v3"] == {"d1": 631000000, "d7": 4200000000}  # resolved to our slug
     assert "dedust" not in saved                   # dedust has no rows this tick -> not resolved

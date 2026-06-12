@@ -72,21 +72,21 @@ def test_gt_dex_types_known_gap_dexes():
 def test_resolve_protocol_volumes_fuzzy_name_match():
     from services.dex.classify import resolve_protocol_volumes
     overview = [
-        {"name": "DeDust", "total24h": 920857},
-        {"name": "Curve DEX", "total24h": 176000000},
-        {"name": "Orca", "total24h": 225000000},
-        {"name": "PumpSwap", "total24h": 40000000},
-        {"name": "SunSwap V3", "total24h": 51000000},
+        {"name": "DeDust", "total24h": 920857, "total7d": 6400000},
+        {"name": "Curve DEX", "total24h": 176000000, "total7d": 1190000000},
+        {"name": "Orca", "total24h": 225000000},                       # no 7d key at all
+        {"name": "PumpSwap", "total24h": 40000000, "total7d": None},   # 7d null
+        {"name": "SunSwap V3", "total24h": None, "total7d": 350000000},  # 7d only
         {"name": "Uniswap", "total24h": 999},           # must NOT leak onto unrelated ids
-        {"name": "NoVolume", "total24h": None},
+        {"name": "NoVolume", "total24h": None, "total7d": None},
     ]
     ours = ["dedust", "curve-dex", "orca-dex", "pumpswap", "sunswap-v3",
             "hydrex-integral", "novolume"]
     out = resolve_protocol_volumes(overview, ours)
-    assert out["dedust"] == 920857
-    assert out["curve-dex"] == 176000000          # 'curve-dex' == strip('Curve DEX')
-    assert out["orca-dex"] == 225000000           # suffix-dex tolerated
-    assert out["pumpswap"] == 40000000
-    assert out["sunswap-v3"] == 51000000
+    assert out["dedust"] == {"d1": 920857, "d7": 6400000}
+    assert out["curve-dex"] == {"d1": 176000000, "d7": 1190000000}  # strip('Curve DEX')
+    assert out["orca-dex"] == {"d1": 225000000, "d7": None}         # suffix-dex tolerated
+    assert out["pumpswap"] == {"d1": 40000000, "d7": None}
+    assert out["sunswap-v3"] == {"d1": None, "d7": 350000000}       # 7d-only still resolved
     assert "hydrex-integral" not in out           # no match -> absent, never guessed
-    assert "novolume" not in out                  # null volume -> absent
+    assert "novolume" not in out                  # both windows null -> absent
