@@ -148,6 +148,28 @@ def test_dex_types_top50_backfill_entries():
     assert t["maverick-v2"] == "LB"          # dynamic-distribution bins
 
 
+def test_dex_types_gap_backfill_by_tvl():
+    """Paul 12-jun round 2 ('filling in the - results'): the residual '?' projects
+    ranked by TVL, each verified before entry. Sample across the families."""
+    from config.config import load_dex_types
+    t = load_dex_types()["type_by_project"]
+    assert t["aerodrome-v1"] == "AMM"        # Solidly basic pools ($106M)
+    assert t["tonco"] == "CL"                # TON CLMM
+    assert t["ekubo"] == "CL"                # singleton CL (Starknet/EVM)
+    assert t["bluefin-spot"] == "CL"         # Sui CLMM
+    assert t["hyperion"] == "CL"             # Aptos CLMM
+    assert t["icpswap"] == "CL"              # uni-v3 style on ICP
+    assert t["sparkdex-v3.1"] == "CL"        # '.1' defeats the -v3 suffix rule
+    assert t["dedust"] == "AMM"
+    assert t["ston.fi"] == "AMM"
+    assert t["minswap-dex"] == "AMM"
+    assert t["mim-swap"] == "StableSwap"     # Abracadabra MIMswap (curve-style)
+    assert t["ferro"] == "StableSwap"        # saddle fork on Cronos
+    assert t["bex"] == "Weighted"            # Berachain BEX = Balancer tech
+    assert "yuzu-finance" not in t           # unverifiable -> stays '?', never guessed
+    assert "fluxion-network" not in t
+
+
 def test_dex_default_fees_fixed_fee_forks_only():
     """Protocol-constant fees for classic fixed-fee AMM forks — dynamic/variable-fee
     DEXes (orca, curve, camelot-v2, joe LB) must NOT be here (never guess)."""
@@ -156,5 +178,8 @@ def test_dex_default_fees_fixed_fee_forks_only():
     assert f["uniswap-v2"] == 0.3 and f["sushiswap"] == 0.3
     assert f["pancakeswap-amm"] == 0.25
     assert f["quickswap-dex"] == 0.3 and f["pangolin-v2"] == 0.3
-    for dyn in ("orca-dex", "curve-dex", "camelot-v2", "joe-v2.2", "fluid-dex", "smardex-amm"):
+    assert f["mdex"] == 0.3                  # classic uni-v2 fork, fixed
+    # configurable-per-pool fees verified 12-jun: ston.fi 0-1%, dedust 0.1-1%/0.05%
+    for dyn in ("orca-dex", "curve-dex", "camelot-v2", "joe-v2.2", "fluid-dex",
+                "smardex-amm", "ston.fi", "dedust"):
         assert dyn not in f

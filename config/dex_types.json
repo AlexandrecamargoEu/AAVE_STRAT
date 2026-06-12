@@ -17,11 +17,20 @@
     "fluid-dex": "CL", "turbos": "CL",
     "sushiswap": "AMM", "pancakeswap-amm": "AMM", "osmosis-dex": "AMM",
     "xexchange": "AMM", "swop": "AMM", "shadow-exchange-legacy": "AMM",
-    "wombat-exchange": "StableSwap", "maverick-v2": "LB"
+    "wombat-exchange": "StableSwap", "maverick-v2": "LB",
+    "tonco": "CL", "ekubo": "CL", "bluefin-spot": "CL", "hyperion": "CL",
+    "icpswap": "CL", "sparkdex-v3.1": "CL", "sparkdex-v4": "CL",
+    "aerodrome-v1": "AMM", "dedust": "AMM", "ston.fi": "AMM",
+    "minswap-dex": "AMM", "hydration-dex": "AMM", "nostra-pools": "AMM",
+    "astroport": "AMM", "thalaswap": "AMM", "defichain-dex": "AMM",
+    "sovryn-dex": "AMM", "mdex": "AMM", "flamingo-finance": "AMM",
+    "loopring": "AMM",
+    "mim-swap": "StableSwap", "ferro": "StableSwap",
+    "bex": "Weighted"
   },
   "default_fee_by_project": {
     "uniswap-v2": 0.3, "sushiswap": 0.3, "pancakeswap-amm": 0.25,
-    "quickswap-dex": 0.3, "pangolin-v2": 0.3
+    "quickswap-dex": 0.3, "pangolin-v2": 0.3, "mdex": 0.3
   },
   "meta_markers": { "Concentrated": "CL", "Standard": "AMM", "CL": "CL" },
   "wrapper_map": { "WETH": "ETH", "WBTC": "BTC", "BTCB": "BTC", "BTC.B": "BTC",
