@@ -164,4 +164,5 @@ class DexPool(BaseModel):
     volume_7d: float | None
     apy_base: float | None       # fee APY (DefiLlama, trading fees only)
     cex_match: str               # full | partial | none | ?
+    source: str = "llama"        # 'llama' | 'gt' (GeckoTerminal gap-fill)
     updated_at: int

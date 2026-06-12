@@ -464,3 +464,167 @@ async def test_dex_category_variant_spellings_accepted(db, tmp_path, monkeypatch
     await ing.run_once(ts=1)
     rows = await db.fetch_all("SELECT pool_id, pool_type FROM dex_pools_snapshot")
     assert rows == [("v1", "CL")]
+
+
+async def test_llama_dex_refresh_is_source_scoped(db, tmp_path, monkeypatch):
+    """The DefiLlama dex step must only replace source='llama' rows — GT rows
+    written by the other step survive a llama refresh."""
+    from config.config import settings
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "pc.json"), raising=False)
+    # plant a GT row
+    await db.execute(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+        " VALUES ('gt:solana:X','Solana','meteora','SOL-USDC','AMM',NULL,5e6,1e6,NULL,NULL,'full','gt',1)")
+    ing = PoolsIngestor(db, StubDefiLlamaCats([_dex_pool("d1", "Base", "uniswap-v3", "WETH-USDC")],
+                                              [], {"uniswap-v3": "Dexes"}),
+                        StubMerkl([]), gas=StubGas())
+    await ing.run_once(ts=2)
+    rows = await db.fetch_all("SELECT pool_id, source FROM dex_pools_snapshot ORDER BY pool_id")
+    assert ("gt:solana:X", "gt") in rows           # GT row survived
+    assert ("d1", "llama") in rows                 # llama row written with source
+
+
+async def test_migration_adds_source_column_to_existing_db(tmp_path):
+    """An existing DB created BEFORE the source column upgrades in place."""
+    import aiosqlite
+    path = str(tmp_path / "old.db")
+    async with aiosqlite.connect(path) as conn:    # simulate a pre-upgrade table
+        await conn.execute("""CREATE TABLE dex_pools_snapshot (
+            pool_id TEXT PRIMARY KEY, chain TEXT NOT NULL, project TEXT NOT NULL,
+            symbol TEXT NOT NULL, pool_type TEXT NOT NULL, fee_pct REAL,
+            tvl_usd REAL NOT NULL, volume_1d REAL, volume_7d REAL, apy_base REAL,
+            cex_match TEXT NOT NULL, updated_at INTEGER NOT NULL)""")
+        await conn.commit()
+    c = SqliteClient(db_path=path)
+    await c.connect()
+    await c.apply_migrations()                     # must not raise; must add the column
+    await c.execute(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, cex_match, updated_at) VALUES ('p','C','x','A-B','?',NULL,1e5,'full',1)")
+    row = await c.fetch_one("SELECT source FROM dex_pools_snapshot WHERE pool_id='p'")
+    assert row == ("llama",)                       # default applied
+    await c.apply_migrations()                     # idempotent: second run no error
+    await c.close()
+
+
+def _gt_raw(dex, name, reserve, vol, addr):
+    return {"attributes": {"name": name, "address": addr, "reserve_in_usd": reserve,
+                           "volume_usd": {"h24": vol}},
+            "relationships": {"dex": {"data": {"id": dex}}}}
+
+
+class StubGT:
+    """pages: {network: [page1_list, page2_list, ...]}; raises like the real client."""
+    def __init__(self, pages, rate_limited_on=None):
+        self.pages = pages
+        self.rate_limited_on = rate_limited_on or set()   # {(network, page)}
+        self.calls = []
+    async def __aenter__(self): return self
+    async def __aexit__(self, *a): pass
+    async def fetch_network_pools(self, network, page):
+        from sources.geckoterminal.client import RateLimited
+        self.calls.append((network, page))
+        if (network, page) in self.rate_limited_on:
+            self.rate_limited_on.discard((network, page))   # succeed on retry
+            raise RateLimited(network)
+        plist = self.pages.get(network, [])
+        return plist[page - 1] if page <= len(plist) else []
+
+
+def _gt_settings(monkeypatch, tmp_path):
+    from config.config import settings
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "pc.json"), raising=False)
+    monkeypatch.setattr("services.pools.ingestor.GT_SLEEP_S", 0, raising=False)
+    monkeypatch.setattr("services.pools.ingestor.GT_BACKOFF_S", 0, raising=False)
+
+
+async def test_gt_step_filters_dedups_and_writes(db, tmp_path, monkeypatch):
+    _gt_settings(monkeypatch, tmp_path)
+    pages = {"solana": [[
+        _gt_raw("pumpswap", "SPCX / SOL", "0.0005", "100000000", "JUNK"),       # wash -> liq floor
+        _gt_raw("orca", "SOL / USDC", "5000000", "9000000", "ORCA1"),           # covered family -> dedup
+        _gt_raw("near-intents", "USDC / USDT", "1000000", "500000", "NI1"),     # excluded venue
+        _gt_raw("meteora-damm-v2", "SOL / USDC", "231704", "1058761", "MET1"),  # KEEP
+        _gt_raw("sunswap-v3", "USDT / WTRX 0.05%", "72994656", "60116019", "SUN1"),  # KEEP w/ fee
+    ]]}
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=StubGT(pages))
+    await ing.run_once(ts=10)
+    rows = await db.fetch_all(
+        "SELECT pool_id, project, symbol, fee_pct, pool_type, source FROM dex_pools_snapshot ORDER BY pool_id")
+    assert rows == [
+        ("gt:solana:MET1", "meteora-damm-v2", "SOL-USDC", None, "AMM", "gt"),
+        ("gt:solana:SUN1", "sunswap-v3", "USDT-WTRX", 0.05, "CL", "gt"),
+    ]
+
+
+async def test_gt_early_stop_and_rate_limit_backoff(db, tmp_path, monkeypatch):
+    _gt_settings(monkeypatch, tmp_path)
+    big = [_gt_raw("meteora", f"T{i} / SOL", "50000", "2000000", f"A{i}") for i in range(3)]
+    dead = [_gt_raw("meteora", "DUST / SOL", "50000", "500", "DUSTY")]   # whole page < vol_stop
+    pages = {"solana": [big, dead, big]}            # page 3 must never be fetched
+    gt = StubGT(pages, rate_limited_on={("solana", 1)})   # 429 once, then OK
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    await ing.run_once(ts=11)
+    assert gt.calls.count(("solana", 1)) == 2       # 429 -> backoff -> retry succeeded
+    assert ("solana", 3) not in gt.calls            # early-stop after the dead page
+    n, = await db.fetch_one("SELECT COUNT(*) FROM dex_pools_snapshot WHERE source='gt'")
+    assert n == 4                                   # 3 big + 1 dust-page pool (liq>=10k kept)
+
+
+async def test_gt_failure_keeps_llama_rows_and_audit_warns(db, tmp_path, monkeypatch, caplog):
+    _gt_settings(monkeypatch, tmp_path)
+    # llama side writes foodex on Solana; GT side brings foodex-base same pair ->
+    # family list doesn't know 'foodex' -> kept -> AUDIT warning (map stale)
+    pages = {"solana": [[_gt_raw("foodex-base", "WETH / USDC 0.3%", "200000", "1000000", "FOO1")]]}
+    ing = PoolsIngestor(db, StubDefiLlamaCats(
+                            [_dex_pool("L1", "Solana", "foodex", "WETH-USDC")], [],
+                            {"foodex": "Dexes"}),
+                        StubMerkl([]), gas=StubGas(), gt=StubGT(pages))
+    import logging
+    with caplog.at_level(logging.WARNING):
+        await ing.run_once(ts=12)
+    assert any("dedup map" in r.message for r in caplog.records)
+    rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot ORDER BY pool_id")
+    assert rows == [("L1",), ("gt:solana:FOO1",)]   # both present (audit warns, never blocks)
+
+
+async def test_gt_total_outage_keeps_previous_gt_rows(db, tmp_path, monkeypatch):
+    """All networks failing must not wipe the previous tick's GT rows (last-known-good)."""
+    _gt_settings(monkeypatch, tmp_path)
+    await db.execute(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+        " VALUES ('gt:solana:OLD','Solana','meteora','SOL-USDC','AMM',NULL,5e6,1e6,NULL,NULL,'full','gt',1)")
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=StubGT({}))   # every network empty
+    await ing.run_once(ts=99)
+    rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot WHERE source='gt'")
+    assert rows == [("gt:solana:OLD",)]
+
+
+async def test_gt_time_budget_stops_crawl_keeps_partial_semantics(db, tmp_path, monkeypatch, caplog):
+    """A sustained 429 storm must delay, not devour, the tick: budget 0 -> no calls,
+    warning logged, previous GT rows preserved (empty crawl -> last-known-good)."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_TIME_BUDGET_S", -1, raising=False)
+    await db.execute(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+        " VALUES ('gt:solana:OLD','Solana','meteora','SOL-USDC','AMM',NULL,5e6,1e6,NULL,NULL,'full','gt',1)")
+    gt = StubGT({"solana": [[_gt_raw("meteora", "X / SOL", "50000", "2000000", "NEW1")]]})
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    import logging
+    with caplog.at_level(logging.WARNING):
+        await ing.run_once(ts=50)
+    assert gt.calls == []                                  # budget hit before any fetch
+    assert any("time budget" in r.message for r in caplog.records)
+    rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot WHERE source='gt'")
+    assert rows == [("gt:solana:OLD",)]                    # last-known-good kept

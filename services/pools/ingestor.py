@@ -12,7 +12,7 @@ import logging
 import time
 from pathlib import Path
 
-from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains, load_gas_config, load_dex_types
+from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains, load_gas_config, load_dex_types, load_gt_source
 from db.sqlite_client import SqliteClient
 from sources.defillama.client import DefiLlamaClient, join_supply_borrow
 from sources.merkl.client import MerklClient
@@ -25,12 +25,20 @@ from services.rewards.merkl_match import build_rebate_lookup, overlay_rebates
 from services.rewards.supply_incentives import overlay_supply_incentives
 from services.pools.validators import classify_pool
 from services.rewards.lav import is_token_known
-from services.dex.classify import classify_pool_type, parse_fee_pct, cex_match
+from services.dex.classify import classify_pool_type, parse_fee_pct, cex_match, family_covered
+from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
+from sources.geckoterminal.parse import parse_gt_pool
 from services.pools.snapshot import apply_snapshot
 from services.pools.aggregator import compute_aggregates
 
 
 log = logging.getLogger("codee.ingestor")
+
+GT_SLEEP_S = None       # None -> use gt_source.json throttle_s; tests pin 0
+GT_BACKOFF_S = 65       # sleep after a 429 before the single retry; tests pin 0
+GT_TIME_BUDGET_S = 900  # wall-clock cap for the whole GT crawl — a sustained 429
+                        # storm (65s per page) must delay, not devour, the tick;
+                        # partial rows collected before the deadline are still written
 
 
 class PoolsIngestor:
@@ -42,13 +50,14 @@ class PoolsIngestor:
     runs; the last good snapshot remains servable.
     """
 
-    def __init__(self, db: SqliteClient, defillama=None, merkl=None, binance=None, aci=None, gas=None):
+    def __init__(self, db: SqliteClient, defillama=None, merkl=None, binance=None, aci=None, gas=None, gt=None):
         self.db = db
         self._defillama = defillama  # if None, use DefiLlamaClient() in run_once
         self._merkl = merkl
         self._binance = binance
         self._aci = aci
         self._gas = gas
+        self._gt = gt
 
     async def run(self) -> None:
         """Long-running loop. Sleeps SNAPSHOT_INTERVAL_MIN between ticks."""
@@ -137,6 +146,13 @@ class PoolsIngestor:
         except Exception:
             log.exception("[Ingestor] DEX snapshot refresh failed (non-fatal)")
 
+        # GeckoTerminal gap-fill (source='gt') — only DEX families DefiLlama
+        # doesn't cover (Paul: never double-list). Fail-open at every level.
+        try:
+            await self._refresh_gt_pools(ts)
+        except Exception:
+            log.exception("[Ingestor] GT pools refresh failed (non-fatal)")
+
         try:
             await self._refresh_gas_cache(ts)
         except Exception:
@@ -205,6 +221,86 @@ class PoolsIngestor:
         gpath.write_text(json.dumps({"fetched_at": ts, "chains": out_chains,
                                      "class_usd": class_usd}))
 
+    async def _refresh_gt_pools(self, ts: int) -> None:
+        """Adaptive top-pools-per-network from GeckoTerminal. Early-stop when a
+        whole page is under vol_stop_usd (pages are volume-sorted); liquidity
+        row floor (volume is fakeable, liquidity isn't); exclude list; family
+        dedup vs covered_families; audit-warn on suspected dupes (never block).
+        Reads BINANCE_WITHDRAW_CACHE — keep ordered after the Binance block."""
+        cfg = load_gt_source()
+        dexcfg = load_dex_types()
+        sleep_s = GT_SLEEP_S if GT_SLEEP_S is not None else cfg["throttle_s"]
+        excluded = set(cfg["exclude_dexes"])
+        try:
+            coins = set(json.loads(Path(settings.BINANCE_WITHDRAW_CACHE).read_text()).get("coins") or [])
+        except Exception:
+            coins = set()
+        llama_pairs = {(c, normalize_symbol(s)): proj for c, s, proj in await self.db.fetch_all(
+            "SELECT chain, symbol, project FROM dex_pools_snapshot WHERE source='llama'")}
+        rows = []
+        t0 = time.monotonic()
+        deadline_hit = False
+        gt = self._gt or GeckoTerminalClient()
+        async with gt:
+            for net_id, chain in cfg["networks"].items():
+                if deadline_hit:
+                    break
+                for page in range(1, cfg["page_cap"] + 1):
+                    if time.monotonic() - t0 > GT_TIME_BUDGET_S:
+                        log.warning("[GT] time budget (%ss) exhausted — writing partial crawl",
+                                    GT_TIME_BUDGET_S)
+                        deadline_hit = True
+                        break
+                    try:
+                        pools = await gt.fetch_network_pools(net_id, page)
+                    except RateLimited:
+                        await asyncio.sleep(GT_BACKOFF_S)
+                        try:
+                            pools = await gt.fetch_network_pools(net_id, page)
+                        except Exception:
+                            log.warning("[GT] %s: rate-limited twice — network stopped for this tick", net_id)
+                            break
+                    except Exception as e:
+                        log.warning("[GT] %s page %d failed (%s) — network stopped", net_id, page, e)
+                        break
+                    if not pools:
+                        break
+                    page_max_vol = 0.0
+                    for raw in pools:
+                        p = parse_gt_pool(raw, net_id, chain)
+                        if p is None:
+                            continue
+                        page_max_vol = max(page_max_vol, p["volume_1d"] or 0.0)
+                        if p["tvl_usd"] < cfg["liq_floor_usd"]:
+                            continue
+                        if p["project"] in excluded:
+                            continue
+                        if family_covered(p["project"], cfg["covered_families"]):
+                            continue
+                        key = (chain, normalize_symbol(p["symbol"]))
+                        lp = llama_pairs.get(key)
+                        if lp and lp.split("-")[0] == p["project"].split("-")[0]:
+                            log.warning("[GT] possible dup vs llama (%s %s: gt=%s llama=%s)"
+                                        " — dedup map stale?", chain, p["symbol"], p["project"], lp)
+                        rows.append((p["pool_id"], chain, p["project"], p["symbol"],
+                                     classify_pool_type(p["project"], None,
+                                                        dexcfg["type_by_project"], dexcfg["meta_markers"]),
+                                     p["fee_pct"], p["tvl_usd"], p["volume_1d"], None, None,
+                                     cex_match(p["symbol"], coins, dexcfg["wrapper_map"]),
+                                     "gt", ts))
+                    if page_max_vol < cfg["vol_stop_usd"]:
+                        break
+                    if sleep_s:
+                        await asyncio.sleep(sleep_s)
+        if not rows:
+            log.warning("[GT] crawl yielded no rows — keeping previous GT snapshot")
+            return
+        await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='gt'")
+        await self.db.executemany(
+            "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+            " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
     async def _refresh_dex_snapshot(self, supply: list[dict], categories: dict, ts: int) -> None:
         """DEX pair pools (category Dexes, 'A-B' symbol, TVL >= $10k) classified by
         type/fee/CEX-pairability and stored replace-per-tick.
@@ -233,14 +329,14 @@ class PoolsIngestor:
                 parse_fee_pct(p.get("poolMeta")),
                 float(p.get("tvlUsd") or 0),
                 p.get("volumeUsd1d"), p.get("volumeUsd7d"), p.get("apyBase"),
-                cex_match(sym, coins, cfg["wrapper_map"]), ts,
+                cex_match(sym, coins, cfg["wrapper_map"]), "llama", ts,
             ))
-        await self.db.execute("DELETE FROM dex_pools_snapshot")
+        await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='llama'")
         if rows:
             await self.db.executemany(
                 "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
-                " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     def _filter(self, pools: list[dict]) -> list[dict]:
         """Apply scope filters: TVL, stable symbol, chain not blacklisted (default: nothing blacklisted)."""

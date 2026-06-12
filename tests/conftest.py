@@ -36,3 +36,20 @@ def _isolate_cache_settings(tmp_path, monkeypatch):
         async def fetch_coin_prices(self, ids): return {}
 
     monkeypatch.setattr("services.pools.ingestor.GasClient", _NoopGas, raising=False)
+
+    class _NoopGT:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+        async def fetch_network_pools(self, network, page): return []
+
+    async def _noop_refresh_gt_pools(self, ts):
+        # No-op: don't touch dex_pools_snapshot at all when no gt= stub is injected.
+        if self._gt is not None:
+            # Real GT stub injected by the test — run the real method.
+            from services.pools import ingestor as _ing_mod
+            await _ing_mod.PoolsIngestor._refresh_gt_pools_real(self, ts)
+
+    from services.pools import ingestor as _ing_mod
+    _ing_mod.PoolsIngestor._refresh_gt_pools_real = _ing_mod.PoolsIngestor._refresh_gt_pools
+    monkeypatch.setattr(_ing_mod.PoolsIngestor, "_refresh_gt_pools", _noop_refresh_gt_pools)
+    monkeypatch.setattr("services.pools.ingestor.GeckoTerminalClient", _NoopGT, raising=False)
