@@ -295,6 +295,10 @@ class PoolsIngestor:
         if not rows:
             log.warning("[GT] crawl yielded no rows — keeping previous GT snapshot")
             return
+        # GT's volume-sorted pagination is NOT a stable snapshot: pools shift between
+        # pages while we crawl (3.5-65s gaps), so the same pool can appear on two
+        # consecutive pages -> PK violation (seen live 12-jun). Keep first occurrence.
+        rows = list({r[0]: r for r in reversed(rows)}.values())
         await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='gt'")
         await self.db.executemany(
             "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"

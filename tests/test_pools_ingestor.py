@@ -628,3 +628,19 @@ async def test_gt_time_budget_stops_crawl_keeps_partial_semantics(db, tmp_path, 
     assert any("time budget" in r.message for r in caplog.records)
     rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot WHERE source='gt'")
     assert rows == [("gt:solana:OLD",)]                    # last-known-good kept
+
+
+async def test_gt_same_pool_on_two_pages_dedupes_before_insert(db, tmp_path, monkeypatch):
+    """GT pagination is not a stable snapshot — a pool can ride a page boundary and
+    appear twice (live PK violation, 12-jun). First occurrence wins, insert succeeds."""
+    _gt_settings(monkeypatch, tmp_path)
+    dup1 = _gt_raw("meteora", "SOL / USDC", "500000", "9000000", "SAMEPOOL")
+    dup2 = _gt_raw("meteora", "SOL / USDC", "500001", "8999999", "SAMEPOOL")   # shifted page boundary
+    other = _gt_raw("meteora", "X / SOL", "50000", "2000000", "OTHER")
+    pages = {"solana": [[dup1, other], [dup2]]}
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=StubGT(pages))
+    await ing.run_once(ts=77)                       # must not raise IntegrityError
+    rows = await db.fetch_all(
+        "SELECT pool_id, tvl_usd FROM dex_pools_snapshot WHERE source='gt' ORDER BY pool_id")
+    assert rows == [("gt:solana:OTHER", 50000.0), ("gt:solana:SAMEPOOL", 500000.0)]  # first kept
