@@ -607,3 +607,24 @@ async def test_gt_total_outage_keeps_previous_gt_rows(db, tmp_path, monkeypatch)
     await ing.run_once(ts=99)
     rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot WHERE source='gt'")
     assert rows == [("gt:solana:OLD",)]
+
+
+async def test_gt_time_budget_stops_crawl_keeps_partial_semantics(db, tmp_path, monkeypatch, caplog):
+    """A sustained 429 storm must delay, not devour, the tick: budget 0 -> no calls,
+    warning logged, previous GT rows preserved (empty crawl -> last-known-good)."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_TIME_BUDGET_S", -1, raising=False)
+    await db.execute(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+        " VALUES ('gt:solana:OLD','Solana','meteora','SOL-USDC','AMM',NULL,5e6,1e6,NULL,NULL,'full','gt',1)")
+    gt = StubGT({"solana": [[_gt_raw("meteora", "X / SOL", "50000", "2000000", "NEW1")]]})
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    import logging
+    with caplog.at_level(logging.WARNING):
+        await ing.run_once(ts=50)
+    assert gt.calls == []                                  # budget hit before any fetch
+    assert any("time budget" in r.message for r in caplog.records)
+    rows = await db.fetch_all("SELECT pool_id FROM dex_pools_snapshot WHERE source='gt'")
+    assert rows == [("gt:solana:OLD",)]                    # last-known-good kept

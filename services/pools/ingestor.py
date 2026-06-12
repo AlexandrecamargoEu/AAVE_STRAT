@@ -34,8 +34,11 @@ from services.pools.aggregator import compute_aggregates
 
 log = logging.getLogger("codee.ingestor")
 
-GT_SLEEP_S = None     # None -> use gt_source.json throttle_s; tests pin 0
-GT_BACKOFF_S = 65     # sleep after a 429 before the single retry; tests pin 0
+GT_SLEEP_S = None       # None -> use gt_source.json throttle_s; tests pin 0
+GT_BACKOFF_S = 65       # sleep after a 429 before the single retry; tests pin 0
+GT_TIME_BUDGET_S = 900  # wall-clock cap for the whole GT crawl — a sustained 429
+                        # storm (65s per page) must delay, not devour, the tick;
+                        # partial rows collected before the deadline are still written
 
 
 class PoolsIngestor:
@@ -235,10 +238,19 @@ class PoolsIngestor:
         llama_pairs = {(c, normalize_symbol(s)): proj for c, s, proj in await self.db.fetch_all(
             "SELECT chain, symbol, project FROM dex_pools_snapshot WHERE source='llama'")}
         rows = []
+        t0 = time.monotonic()
+        deadline_hit = False
         gt = self._gt or GeckoTerminalClient()
         async with gt:
             for net_id, chain in cfg["networks"].items():
+                if deadline_hit:
+                    break
                 for page in range(1, cfg["page_cap"] + 1):
+                    if time.monotonic() - t0 > GT_TIME_BUDGET_S:
+                        log.warning("[GT] time budget (%ss) exhausted — writing partial crawl",
+                                    GT_TIME_BUDGET_S)
+                        deadline_hit = True
+                        break
                     try:
                         pools = await gt.fetch_network_pools(net_id, page)
                     except RateLimited:
