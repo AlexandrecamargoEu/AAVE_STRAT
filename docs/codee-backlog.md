@@ -44,6 +44,16 @@ pancake-amm 0.25%; ~2k pools), read-time, flagged `fee_is_default`, rendered `0.
 variable-fee DEXes (orca/curve/fluid) stay "—" — never guessed. Vol-7d protocol-level
 fallback (~marked, overview/dexs total7d) also shipped same day (fcb346a).
 
+## Group-by-chain view — **✅ DONE + DEPLOYED (12-jun-2026, server HEAD 8b5f486)**
+
+Paul 12-jun: "all AVAX pools between 3 dexs on AVAX organized by liquidity size."
+Frontend-only: Group selector DEX | Chain | None replaces the group checkbox. Chain mode =
+one summary row per chain (DEXes/pools/TVL/vol/Spot ✓), groups by TVL desc, expanded pools
+by tvl_usd desc (liquidity, per Paul — DEX mode keeps volume order). Existing filters
+(liquidity slider, pair search, CEX-only) compose upstream. Expansion keys mode-prefixed.
+**Natural next (Paul's sequence done → "presentable"):** DEX-vs-CEX price spread per pair
+(Guto step 2).
+
 ## Deposit capacity @ −1pp APY — **spec'd + planned, PARKED behind DEX radar (Paul's call)**
 
 Paul's metric ("how much can we deposit with APY only moving 1%"). Spec
