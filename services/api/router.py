@@ -270,6 +270,11 @@ async def routes_loops(db: SqliteClient = Depends(get_db), limit: int = Query(50
                        positive_only: bool = True):
     pools = await _load_pools(db)
     wmap = _load_withdraw_map()
+    # T2 actionable rule, server-side like multihop — junk Yield/Derivatives supply
+    # APYs otherwise fabricate loop legs (Paul 12-jun: 9000% ghost spreads)
+    cats = _load_categories()
+    ovr = load_actionable_overrides()
+    pools = [p for p in pools if is_actionable(p.get("project"), cats, ovr)]
     loops = enumerate_same_chain_loops(pools)
     out = []
     for r in loops:
@@ -293,6 +298,12 @@ async def routes_loops(db: SqliteClient = Depends(get_db), limit: int = Query(50
 async def routes_crosschain(db: SqliteClient = Depends(get_db), limit: int = Query(50, le=500)):
     pools = await _load_pools(db)
     wmap = _load_withdraw_map()
+    # T2 actionable rule, server-side like multihop (Paul 12-jun: a 9000% "spread"
+    # was a non-lending junk pool on the supply side). Fail-open: no categories
+    # cache -> no filtering, never a blank radar.
+    cats = _load_categories()
+    ovr = load_actionable_overrides()
+    pools = [p for p in pools if is_actionable(p.get("project"), cats, ovr)]
     rows = cross_chain_carry(pools)
     return [CrossChainRoute(
         symbol=r.symbol,

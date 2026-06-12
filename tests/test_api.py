@@ -382,6 +382,59 @@ async def test_multihop_excludes_non_actionable_protocols(app, tmp_path, monkeyp
     assert "aave-v3" in projects                   # real lender does
 
 
+async def test_crosschain_filters_non_actionable(app, tmp_path, monkeypatch):
+    """Paul 12-jun: '9000% spread on the cross-chain tab' — junk non-lending supply
+    APYs (peapods 507%/9000%) leaked into cross_chain_carry because only passive/
+    multihop applied the T2 actionable rule. Route views filter server-side."""
+    app_, db = app
+    import time, json as _json
+    from config.config import settings
+    cats = tmp_path / "cats.json"
+    cats.write_text(_json.dumps({"aave-v3": "Lending", "peapods-finance": "Yield"}))
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(cats), raising=False)
+    now = int(time.time())
+    rows = [("a1", "ChainA", "aave-v3", "USDC", 4e6, 5.0, 4.0, 0.80),
+            ("a2", "ChainB", "aave-v3", "USDC", 4e6, 1.0, 1.0, 0.80),
+            ("x1", "Sonic", "peapods-finance", "USDC", 1e5, 9000.0, 2.0, 0.50)]
+    for pid, ch, pr, sym, tvl, sup, bor, ltv in rows:
+        await db.execute("""INSERT INTO pools_snapshot
+            (pool_id,chain,project,symbol,tvl_usd,supply_apy_base,borrow_apr_base,ltv,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (pid, ch, pr, sym, tvl, sup, bor, ltv, now))
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://test") as ac:
+        body = (await ac.get("/api/codee/routes/crosschain")).json()
+    assert body, "real aave-aave carry must survive"
+    projs = {r["supply_project"] for r in body} | {r["borrow_project"] for r in body}
+    assert "peapods-finance" not in projs          # junk filtered server-side
+    assert max(r["spread"] for r in body) < 100    # no four-digit ghost spreads
+
+
+async def test_loops_filter_non_actionable(app, tmp_path, monkeypatch):
+    """Same T2 rule for same-chain loops: a junk platform must not form loop legs."""
+    app_, db = app
+    import time, json as _json
+    from config.config import settings
+    cats = tmp_path / "cats.json"
+    cats.write_text(_json.dumps({"aave-v3": "Lending", "venus-core-pool": "Lending",
+                                 "peapods-finance": "Yield"}))
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(cats), raising=False)
+    now = int(time.time())
+    rows = [("l1", "BSC", "aave-v3", "USDC", 4e6, 6.0, 2.0, 0.80),
+            ("l2", "BSC", "aave-v3", "USDT", 4e6, 5.5, 2.5, 0.80),
+            ("l3", "BSC", "venus-core-pool", "USDC", 4e6, 5.0, 1.5, 0.75),
+            ("l4", "BSC", "venus-core-pool", "USDT", 4e6, 4.5, 1.0, 0.75),
+            ("l5", "BSC", "peapods-finance", "USDC", 1e5, 9000.0, 1.0, 0.50),
+            ("l6", "BSC", "peapods-finance", "USDT", 1e5, 8000.0, 1.0, 0.50)]
+    for pid, ch, pr, sym, tvl, sup, bor, ltv in rows:
+        await db.execute("""INSERT INTO pools_snapshot
+            (pool_id,chain,project,symbol,tvl_usd,supply_apy_base,borrow_apr_base,ltv,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (pid, ch, pr, sym, tvl, sup, bor, ltv, now))
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://test") as ac:
+        body = (await ac.get("/api/codee/routes/loops")).json()
+    plats = {r["plat_a"] for r in body} | {r["plat_b"] for r in body}
+    assert "peapods-finance" not in plats
+    assert "aave-v3" in plats and "venus-core-pool" in plats
+
+
 async def test_passive_routes_carry_actionable_flag(app, tmp_path, monkeypatch):
     app_, db = app
     import time, json as _json
