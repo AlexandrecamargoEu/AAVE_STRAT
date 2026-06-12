@@ -53,6 +53,11 @@ by tvl_usd desc (liquidity, per Paul — DEX mode keeps volume order). Existing 
 (liquidity slider, pair search, CEX-only) compose upstream. Expansion keys mode-prefixed.
 **Natural next (Paul's sequence done → "presentable"):** DEX-vs-CEX price spread per pair
 (Guto step 2).
+**Plus same-day fixes:** per-leg markers in fixed-width slots (straight columns, c92e5ff);
+Fee APY↔Binance spacing (349dc12); DefiLlama-style hover help on DEX column headers
+(ad32ab6); **9000% ghost spread on Cross-Chain (Paul offtopic report) = T2 actionable
+filter was missing on crosschain+loops endpoints (only passive/multihop had it) — both
+now filter server-side (9fa1c28)**.
 
 ## Deposit capacity @ −1pp APY — **spec'd + planned, PARKED behind DEX radar (Paul's call)**
 
