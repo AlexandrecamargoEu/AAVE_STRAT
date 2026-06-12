@@ -19,6 +19,17 @@ WETH-USDC $109M/d, orca SOL-USDC $108M/d — flags sane (SPACEX-USDC=partial).
 **Backlog follow-ups:** DEX staleness signal in /health + tab banner; DEX-vs-CEX price
 spread per pair (natural step 2 for Guto); vol/TVL ratio column; type filter dropdown.
 
+## GeckoTerminal 2nd DEX source — **✅ DONE + DEPLOYED (12-jun-2026, server HEAD 3df9f44)**
+
+Fills the LP-DEX gap (Meteora/SunSwap/PumpSwap/Rhea/STON tail). Family-prefix dedup
+(Paul: never double-list) + audit; liquidity row floor; adaptive crawl w/ page-cap 10
+(GT anon limit), 3.5s throttle, 900s budget. 5 shakedown fixes same-day (PK dupes from
+unstable pagination, punctuation-variant families, etc — all regression-tested).
+Coverage ~120 unique DEXes, ~98.5% of CG top-100 LP volume. Plus protocol-level volume
+fallback in the grouped view (overview/dexs, ~marked) where per-pool volume is absent.
+**Follow-ups:** CG API key for depth (Byreal); add mantle/berachain to gt_networks
+(Merchant Moe/Kodiak); DEX-vs-CEX price spread per pair (Guto step 2).
+
 ## Deposit capacity @ −1pp APY — **spec'd + planned, PARKED behind DEX radar (Paul's call)**
 
 Paul's metric ("how much can we deposit with APY only moving 1%"). Spec
