@@ -90,3 +90,71 @@ def test_resolve_protocol_volumes_fuzzy_name_match():
     assert out["sunswap-v3"] == {"d1": None, "d7": 350000000}       # 7d-only still resolved
     assert "hydrex-integral" not in out           # no match -> absent, never guessed
     assert "novolume" not in out                  # both windows null -> absent
+
+
+def test_cex_legs_per_leg_spot_futures_withdraw():
+    """Paul 12-jun: per pool, per LEG — is the asset on Binance spot? futures?
+    (instead of one aggregated icon / % per platform). Wrapper folding applies."""
+    from services.dex.classify import cex_legs
+    wrap = {"WETH": "ETH", "WBTC": "BTC"}
+    spot = {"ETH", "USDC", "SOL", "USDT"}
+    fut = {"ETH", "SOL"}
+    wd = {"ETH", "USDC"}
+    assert cex_legs("WETH-USDC", spot, fut, wd, wrap) == [
+        {"sym": "WETH", "spot": True, "fut": True, "wd": True},    # folded to ETH
+        {"sym": "USDC", "spot": True, "fut": False, "wd": True},
+    ]
+    assert cex_legs("SOL-BONK", spot, fut, wd, wrap) == [
+        {"sym": "SOL", "spot": True, "fut": True, "wd": False},
+        {"sym": "BONK", "spot": False, "fut": False, "wd": False},
+    ]
+
+
+def test_cex_legs_empty_sets_mean_unknown():
+    """No Binance data cached -> None per flag (renders '?'), never False."""
+    from services.dex.classify import cex_legs
+    legs = cex_legs("SOL-USDT", set(), set(), set(), {})
+    assert legs == [{"sym": "SOL", "spot": None, "fut": None, "wd": None},
+                    {"sym": "USDT", "spot": None, "fut": None, "wd": None}]
+    assert cex_legs("", {"ETH"}, {"ETH"}, {"ETH"}, {}) == []
+
+
+def test_classify_pool_type_suffix_heuristic():
+    """Paul 12-jun (top-50 backfill): slug suffix is a reliable type signal for the
+    long tail of forks — explicit map still wins (mento-v3 is StableSwap, not CL)."""
+    from services.dex.classify import classify_pool_type
+    tbp = {"mento-v3": "StableSwap"}
+    assert classify_pool_type("hyperswap-v2", None, tbp, {}) == "AMM"
+    assert classify_pool_type("camelot-v2", None, tbp, {}) == "AMM"
+    assert classify_pool_type("smardex-amm", None, tbp, {}) == "AMM"
+    assert classify_pool_type("flowx-v3", None, tbp, {}) == "CL"
+    assert classify_pool_type("hercules-v3", None, tbp, {}) == "CL"
+    assert classify_pool_type("supernova-cl", None, tbp, {}) == "CL"
+    assert classify_pool_type("metropolis-dlmm", None, tbp, {}) == "LB"
+    assert classify_pool_type("mento-v3", None, tbp, {}) == "StableSwap"  # map beats suffix
+    assert classify_pool_type("kaspacom-dex", None, tbp, {}) == "?"       # no signal -> ?
+
+
+def test_dex_types_top50_backfill_entries():
+    """Non-suffix top-50 DEXes get explicit, verified types (12-jun audit)."""
+    from config.config import load_dex_types
+    t = load_dex_types()["type_by_project"]
+    assert t["fluid-dex"] == "CL"            # uni v2/v3 hybrid, auto-rebalancing range
+    assert t["turbos"] == "CL"               # Sui CLMM
+    assert t["sushiswap"] == "AMM"
+    assert t["pancakeswap-amm"] == "AMM"
+    assert t["osmosis-dex"] == "AMM"
+    assert t["wombat-exchange"] == "StableSwap"
+    assert t["maverick-v2"] == "LB"          # dynamic-distribution bins
+
+
+def test_dex_default_fees_fixed_fee_forks_only():
+    """Protocol-constant fees for classic fixed-fee AMM forks — dynamic/variable-fee
+    DEXes (orca, curve, camelot-v2, joe LB) must NOT be here (never guess)."""
+    from config.config import load_dex_types
+    f = load_dex_types()["default_fee_by_project"]
+    assert f["uniswap-v2"] == 0.3 and f["sushiswap"] == 0.3
+    assert f["pancakeswap-amm"] == 0.25
+    assert f["quickswap-dex"] == 0.3 and f["pangolin-v2"] == 0.3
+    for dyn in ("orca-dex", "curve-dex", "camelot-v2", "joe-v2.2", "fluid-dex", "smardex-amm"):
+        assert dyn not in f

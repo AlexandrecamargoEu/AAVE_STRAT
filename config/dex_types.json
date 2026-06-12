@@ -13,7 +13,15 @@
     "joe-v2.1": "LB", "joe-v2.2": "LB",
     "meteora-dlmm": "LB", "meteora-damm-v2": "AMM", "meteora": "AMM",
     "pumpswap": "AMM", "sunswap-v3": "CL", "sunswap-v2": "AMM",
-    "rhea-finance": "AMM"
+    "rhea-finance": "AMM",
+    "fluid-dex": "CL", "turbos": "CL",
+    "sushiswap": "AMM", "pancakeswap-amm": "AMM", "osmosis-dex": "AMM",
+    "xexchange": "AMM", "swop": "AMM", "shadow-exchange-legacy": "AMM",
+    "wombat-exchange": "StableSwap", "maverick-v2": "LB"
+  },
+  "default_fee_by_project": {
+    "uniswap-v2": 0.3, "sushiswap": 0.3, "pancakeswap-amm": 0.25,
+    "quickswap-dex": 0.3, "pangolin-v2": 0.3
   },
   "meta_markers": { "Concentrated": "CL", "Standard": "AMM", "CL": "CL" },
   "wrapper_map": { "WETH": "ETH", "WBTC": "BTC", "BTCB": "BTC", "BTC.B": "BTC",

@@ -203,6 +203,47 @@ async def test_ingestor_writes_binance_withdraw_cache(db, tmp_path, monkeypatch)
     assert "Arbitrum" in saved["deposit"]["ETH"]
 
 
+class StubBinanceExch(StubBinance):
+    """StubBinance + the public spot/futures exchangeInfo asset lists."""
+    def __init__(self, coins, spot, futures):
+        super().__init__(coins)
+        self.spot, self.futures = spot, futures
+    async def fetch_spot_assets(self): return self.spot
+    async def fetch_futures_assets(self): return self.futures
+
+
+async def test_ingestor_caches_spot_and_futures_assets(db, tmp_path, monkeypatch):
+    """The withdraw cache also carries Binance SPOT/FUTURES asset lists per tick."""
+    import json as _json
+    from config.config import settings
+    cache = tmp_path / "binance_withdraw.json"
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(cache), raising=False)
+    supply = [_supply_pool("e1", "Arbitrum", "aave-v3", "WETH", tvl=5_000_000)]
+    ing = PoolsIngestor(db, StubDefiLlama(supply, [_borrow_pool("e1")]), StubMerkl([]),
+                        binance=StubBinanceExch([], ["ETH", "SOL", "USDC"], ["ETH", "SOL"]))
+    await ing.run_once(ts=1716800000)
+    saved = _json.loads(cache.read_text())
+    assert saved["spot"] == ["ETH", "SOL", "USDC"]
+    assert saved["futures"] == ["ETH", "SOL"]
+
+
+async def test_ingestor_spot_futures_last_known_good(db, tmp_path, monkeypatch):
+    """Empty exchangeInfo fetch (outage / legacy stub without the methods) keeps the
+    previous tick's spot/futures lists instead of wiping them."""
+    import json as _json
+    from config.config import settings
+    cache = tmp_path / "binance_withdraw.json"
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(cache), raising=False)
+    cache.write_text(_json.dumps({"withdraw": {}, "deposit": {}, "fees": {}, "mins": {},
+                                  "coins": [], "spot": ["ETH"], "futures": ["ETH"]}))
+    supply = [_supply_pool("e1", "Arbitrum", "aave-v3", "WETH", tvl=5_000_000)]
+    ing = PoolsIngestor(db, StubDefiLlama(supply, [_borrow_pool("e1")]), StubMerkl([]),
+                        binance=StubBinance([]))      # has NO fetch_spot_assets at all
+    await ing.run_once(ts=1716800000)
+    saved = _json.loads(cache.read_text())
+    assert saved["spot"] == ["ETH"] and saved["futures"] == ["ETH"]
+
+
 class StubMerklFull:
     """Stub with BOTH borrow and supply (LEND) opportunity lists."""
     def __init__(self, borrow_opps, supply_opps):

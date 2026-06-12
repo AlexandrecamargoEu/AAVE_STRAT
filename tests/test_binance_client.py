@@ -27,3 +27,40 @@ async def test_public_fallback_used_only_when_opted_in(monkeypatch):
         assert await c.fetch_capital_config() == sample
     async with BinanceClient(api_key="", api_secret="") as c:    # default: off
         assert await c.fetch_capital_config() == []
+
+
+async def test_fetch_spot_assets_trading_base_and_quote(monkeypatch):
+    """SPOT exchangeInfo -> sorted union of base+quote assets in TRADING status."""
+    info = {"symbols": [
+        {"baseAsset": "SOL", "quoteAsset": "USDC", "status": "TRADING"},
+        {"baseAsset": "ETH", "quoteAsset": "USDT", "status": "TRADING"},
+        {"baseAsset": "DEADCOIN", "quoteAsset": "USDT", "status": "BREAK"},  # not trading
+    ]}
+    async def fake_get(self, url): return info
+    monkeypatch.setattr(BinanceClient, "_get_json", fake_get)
+    async with BinanceClient(api_key="", api_secret="") as c:    # keyless: public endpoint
+        assert await c.fetch_spot_assets() == ["ETH", "SOL", "USDC", "USDT"]
+
+
+async def test_fetch_futures_assets_perpetual_only_with_1000_fold(monkeypatch):
+    """USD-M exchangeInfo -> TRADING PERPETUAL underlyings; 1000-multiplier tickers
+    also yield the plain asset (1000PEPE -> PEPE) so DEX legs match."""
+    info = {"symbols": [
+        {"baseAsset": "SOL", "status": "TRADING", "contractType": "PERPETUAL"},
+        {"baseAsset": "1000PEPE", "status": "TRADING", "contractType": "PERPETUAL"},
+        {"baseAsset": "BTC", "status": "TRADING", "contractType": "CURRENT_QUARTER"},  # not perp
+        {"baseAsset": "DEAD", "status": "SETTLING", "contractType": "PERPETUAL"},      # not trading
+    ]}
+    async def fake_get(self, url): return info
+    monkeypatch.setattr(BinanceClient, "_get_json", fake_get)
+    async with BinanceClient(api_key="", api_secret="") as c:
+        assert await c.fetch_futures_assets() == ["1000PEPE", "PEPE", "SOL"]
+
+
+async def test_fetch_exchange_assets_empty_on_error(monkeypatch):
+    """Network/shape failure -> [] (caller keeps last-known-good), never raises."""
+    async def boom(self, url): raise RuntimeError("down")
+    monkeypatch.setattr(BinanceClient, "_get_json", boom)
+    async with BinanceClient(api_key="", api_secret="") as c:
+        assert await c.fetch_spot_assets() == []
+        assert await c.fetch_futures_assets() == []

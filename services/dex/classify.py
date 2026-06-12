@@ -16,13 +16,25 @@ _FEE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _MAX_FEE_PCT = 10.0   # fee tiers above this are adapter junk (cetus "100%"), not fees
 
 
+# slug-suffix fallback for the long tail of forks (Paul 12-jun top-50 backfill):
+# only fires when the project is absent from the explicit map. Order matters —
+# '-dlmm' before '-cl' would never be reached the other way around.
+_SUFFIX_TYPES = (("-dlmm", "LB"), ("-clmm", "CL"), ("-cl", "CL"), ("-v3", "CL"),
+                 ("-amm", "AMM"), ("-v2", "AMM"))
+
+
 def classify_pool_type(project: str, pool_meta: str | None,
                        type_by_project: dict, meta_markers: dict) -> str:
     meta = pool_meta or ""
     for marker, ptype in meta_markers.items():
         if meta.startswith(marker):
             return ptype
-    return type_by_project.get(project, "?")
+    if project in type_by_project:
+        return type_by_project[project]
+    for suffix, ptype in _SUFFIX_TYPES:
+        if project.endswith(suffix):
+            return ptype
+    return "?"
 
 
 def parse_fee_pct(pool_meta: str | None) -> float | None:
@@ -44,6 +56,28 @@ def family_covered(dex_id: str, families: list[str]) -> bool:
         if dex_id == f or dex_id.startswith(f + "-") or dex_id.startswith(f + "_"):
             return True
     return False
+
+
+def cex_legs(symbol: str, spot: set, futures: set, withdraw: set, wrapper_map: dict) -> list[dict]:
+    """Per-LEG Binance availability for a DEX pair (Paul 12-jun: 'usdc-sol = is sol
+    on binance spot? on binance futures?' — per pool, not % per platform).
+
+    Each leg (wrapper-folded, WETH->ETH) gets {sym, spot, fut, wd} booleans; a flag
+    is None when the corresponding asset list isn't cached (renders '?'), never a
+    guessed False. sym keeps the ORIGINAL leg ticker for display."""
+    out = []
+    for leg in (symbol or "").split("-"):
+        leg = leg.strip()
+        if not leg:
+            continue
+        folded = wrapper_map.get(normalize_symbol(leg), normalize_symbol(leg))
+        out.append({
+            "sym": leg,
+            "spot": (folded in spot) if spot else None,
+            "fut": (folded in futures) if futures else None,
+            "wd": (folded in withdraw) if withdraw else None,
+        })
+    return out
 
 
 def resolve_protocol_volumes(overview_protocols: list[dict], our_projects: list[str]) -> dict:

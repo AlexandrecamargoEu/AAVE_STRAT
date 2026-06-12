@@ -547,7 +547,9 @@ async def test_dex_pools_endpoint_sorted_by_volume_nulls_last(app):
     assert [r["pool_id"] for r in rows] == ["b", "a", "c"]   # vol desc, null last
     r = rows[1]
     assert r["fee_pct"] == 0.05 and r["pool_type"] == "CL" and r["cex_match"] == "full"
-    assert rows[2]["volume_1d"] is None and rows[2]["fee_pct"] is None
+    # uniswap-v2 fee None gets the protocol-constant 0.3% at read time (12-jun backfill)
+    assert rows[2]["volume_1d"] is None
+    assert rows[2]["fee_pct"] == 0.3 and rows[2]["fee_is_default"] is True
 
 
 async def test_dex_pools_carry_source(app):
@@ -562,6 +564,52 @@ async def test_dex_pools_carry_source(app):
         resp = await cli.get("/api/codee/dex/pools")
     rows = {r["pool_id"]: r["source"] for r in resp.json()}
     assert rows == {"a": "llama", "gt:solana:M": "gt"}
+
+
+async def test_dex_pools_carry_per_leg_binance_flags(app, tmp_path, monkeypatch):
+    """Each pool row carries per-leg Binance spot/futures/withdraw flags computed
+    on read from the cached asset lists (Paul 12-jun: per pool, not % per platform)."""
+    import json as _json
+    from config.config import settings
+    app_, db = app
+    bw = tmp_path / "bw.json"
+    bw.write_text(_json.dumps({"coins": ["ETH", "USDC"],
+                               "spot": ["ETH", "USDC", "SOL"], "futures": ["ETH", "SOL"]}))
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(bw), raising=False)
+    await db.execute(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, updated_at)"
+        " VALUES ('a','Base','uniswap-v3','WETH-USDC','CL',0.05,9e7,1e8,9e8,114.4,'full',1)")
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        resp = await cli.get("/api/codee/dex/pools")
+    legs = resp.json()[0]["legs"]
+    assert legs == [{"sym": "WETH", "spot": True, "fut": True, "wd": True},
+                    {"sym": "USDC", "spot": True, "fut": False, "wd": True}]
+    # cache absent -> flags unknown (None), never an error
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "no.json"), raising=False)
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        resp = await cli.get("/api/codee/dex/pools")
+    assert resp.json()[0]["legs"][0] == {"sym": "WETH", "spot": None, "fut": None, "wd": None}
+
+
+async def test_dex_pools_default_fee_marked(app):
+    """Pools of fixed-fee AMM forks with no per-pool fee get the protocol-constant
+    fee at read time, flagged fee_is_default (UI renders '0.3%*'). Pools that DO
+    carry a fee, and DEXes with variable fees, are untouched."""
+    app_, db = app
+    await db.executemany(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        [("a", "Ethereum", "uniswap-v2", "WETH-USDC", "AMM", None, 9e7, 3e8, None, 1.0, "full", 1),
+         ("b", "Base", "uniswap-v3", "WETH-USDC", "CL", 0.05, 9e7, 2e8, None, 1.0, "full", 1),
+         ("c", "Solana", "orca-dex", "SOL-USDC", "CL", None, 9e7, 1e8, None, 1.0, "full", 1)])
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        resp = await cli.get("/api/codee/dex/pools")
+    rows = {r["pool_id"]: r for r in resp.json()}
+    assert rows["a"]["fee_pct"] == 0.3 and rows["a"]["fee_is_default"] is True
+    assert rows["b"]["fee_pct"] == 0.05 and rows["b"]["fee_is_default"] is False
+    assert rows["c"]["fee_pct"] is None and rows["c"]["fee_is_default"] is False
 
 
 async def test_dex_protocol_volumes_endpoint(app, tmp_path, monkeypatch):

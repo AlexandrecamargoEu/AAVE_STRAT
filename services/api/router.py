@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from config.config import (
     settings, asset_class, normalize_symbol, load_chains, load_actionable_overrides,
-    load_gas_config,
+    load_gas_config, load_dex_types,
 )
 from db.sqlite_client import SqliteClient
 from services.pools.actionable import is_actionable
@@ -18,8 +18,9 @@ from services.api.models import (
     HealthResponse, PassiveRoute, LoopRoute, CrossChainRoute, PoolHistoryPoint,
     PoolSummary, PoolsSnapshotPage, RewardsCoverageResponse, ChainSummary,
     MultiHopNode, MultiHopBorrow, MultiHopRoute, CostLegModel,
-    DexPool,
+    DexPool, DexPoolLeg,
 )
+from services.dex.classify import cex_legs
 from services.routes.analyzer import (
     enumerate_same_chain_loops, rank_passive_supply, cross_chain_carry,
     enumerate_multihop_paths,
@@ -361,9 +362,29 @@ async def dex_pools(db: SqliteClient = Depends(get_db), limit: int = Query(500, 
         ORDER BY volume_1d DESC NULLS LAST
         LIMIT ?
     """, (limit,))
+    # per-leg Binance flags computed on read from the cached asset lists (fail-open:
+    # missing cache -> empty sets -> every flag None, renders '?')
+    try:
+        bw = json.loads(Path(settings.BINANCE_WITHDRAW_CACHE).read_text())
+    except Exception:
+        bw = {}
+    spot, fut = set(bw.get("spot") or []), set(bw.get("futures") or [])
+    wd = set(bw.get("coins") or [])
+    try:
+        dexcfg = load_dex_types()
+    except Exception:
+        dexcfg = {}
+    wrap = dexcfg.get("wrapper_map") or {}
+    # protocol-constant fees for fixed-fee AMM forks (uniswap-v2 0.3%…) — applied on
+    # read and flagged, never stored; variable-fee DEXes stay None (never guessed)
+    default_fee = dexcfg.get("default_fee_by_project") or {}
     return [DexPool(pool_id=r[0], chain=r[1], project=r[2], symbol=r[3], pool_type=r[4],
-                    fee_pct=r[5], tvl_usd=r[6], volume_1d=r[7], volume_7d=r[8],
-                    apy_base=r[9], cex_match=r[10], source=r[11], updated_at=r[12]) for r in rows]
+                    fee_pct=(r[5] if r[5] is not None else default_fee.get(r[2])),
+                    fee_is_default=(r[5] is None and r[2] in default_fee),
+                    tvl_usd=r[6], volume_1d=r[7], volume_7d=r[8],
+                    apy_base=r[9], cex_match=r[10],
+                    legs=[DexPoolLeg(**l) for l in cex_legs(r[3], spot, fut, wd, wrap)],
+                    source=r[11], updated_at=r[12]) for r in rows]
 
 
 @router.get("/dex/protocol-volumes")

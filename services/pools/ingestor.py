@@ -115,8 +115,16 @@ class PoolsIngestor:
 
         try:
             binance = self._binance or BinanceClient()
+            spot_assets, fut_assets = [], []
             async with binance:
                 coins = await binance.fetch_capital_config()
+                # public exchangeInfo (spot + USD-M perps) — per-leg CEX flags on the
+                # DEX radar. Inner guard: an outage here must not cost the withdraw map.
+                try:
+                    spot_assets = await binance.fetch_spot_assets()
+                    fut_assets = await binance.fetch_futures_assets()
+                except Exception:
+                    log.exception("[Ingestor] spot/futures exchangeInfo failed (non-fatal)")
             classes = list(load_asset_classes().keys())
             networks = load_binance_networks()
             wmap = build_withdrawable_chains(coins, networks, classes)
@@ -124,6 +132,11 @@ class PoolsIngestor:
             fees = build_withdraw_fees(coins, networks, classes)
             mins = build_withdraw_mins(coins, networks, classes)
             cache_path = Path(settings.BINANCE_WITHDRAW_CACHE)
+            prev = {}
+            try:
+                prev = json.loads(cache_path.read_text())
+            except Exception:
+                pass
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(json.dumps({
                 "withdraw": {k: sorted(v) for k, v in wmap.items()},
@@ -131,6 +144,9 @@ class PoolsIngestor:
                 "fees": fees,
                 "mins": mins,
                 "coins": build_coin_set(coins),
+                # last-known-good: an empty fetch keeps the prior lists
+                "spot": spot_assets or prev.get("spot") or [],
+                "futures": fut_assets or prev.get("futures") or [],
             }))
         except Exception:
             log.exception("[Ingestor] binance withdraw-map fetch failed (non-fatal)")

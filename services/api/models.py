@@ -151,6 +151,15 @@ class MultiHopRoute(BaseModel):
     cost_breakdown: list[CostLegModel] = []
 
 
+class DexPoolLeg(BaseModel):
+    """One leg of a DEX pair: Binance availability per asset (wrapper-folded).
+    None = no Binance data cached for that market (renders '?')."""
+    sym: str                     # original leg ticker, e.g. WETH
+    spot: bool | None            # tradable on Binance spot
+    fut: bool | None             # has a USD-M perpetual
+    wd: bool | None              # deposit/withdrawable (capital/config)
+
+
 class DexPool(BaseModel):
     """One DEX pair pool (dex<->cex radar)."""
     pool_id: str
@@ -159,10 +168,12 @@ class DexPool(BaseModel):
     symbol: str                  # the pair, e.g. WETH-USDC
     pool_type: str               # CL | AMM | StableSwap | Weighted | LB | ?
     fee_pct: float | None        # trading fee tier; None = protocol doesn't expose it
+    fee_is_default: bool = False  # fee filled from the protocol's FIXED fee (renders '*')
     tvl_usd: float
     volume_1d: float | None
     volume_7d: float | None
     apy_base: float | None       # fee APY (DefiLlama, trading fees only)
     cex_match: str               # full | partial | none | ?
+    legs: list[DexPoolLeg] = []  # per-leg spot/futures/withdraw flags (computed on read)
     source: str = "llama"        # 'llama' | 'gt' (GeckoTerminal gap-fill)
     updated_at: int

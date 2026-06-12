@@ -16,6 +16,8 @@ log = logging.getLogger("codee.binance")
 BASE_URL = "https://api.binance.com"
 CONFIG_PATH = "/sapi/v1/capital/config/getall"
 PUBLIC_URL = "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll"
+SPOT_EXCHANGE_INFO_URL = "https://api.binance.com/api/v3/exchangeInfo"
+FUTURES_EXCHANGE_INFO_URL = "https://fapi.binance.com/fapi/v1/exchangeInfo"
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
 
@@ -59,6 +61,47 @@ class BinanceClient:
             resp.raise_for_status()
             data = await resp.json()
             return data if isinstance(data, list) else []
+
+    async def _get_json(self, url: str):
+        assert self._session is not None, "use as async context manager"
+        async with self._session.get(url) as resp:
+            resp.raise_for_status()
+            return await resp.json(content_type=None)
+
+    async def fetch_spot_assets(self) -> list[str]:
+        """Assets tradable on Binance SPOT (public exchangeInfo, no key): sorted
+        union of base+quote assets across symbols in TRADING status. [] on any
+        failure — the caller keeps last-known-good."""
+        try:
+            data = await self._get_json(SPOT_EXCHANGE_INFO_URL)
+            out = set()
+            for s in data.get("symbols") or []:
+                if s.get("status") == "TRADING":
+                    out.update(a for a in (s.get("baseAsset"), s.get("quoteAsset")) if a)
+            return sorted(out)
+        except Exception as e:
+            log.warning("[BinanceClient] spot exchangeInfo failed (%s: %s) — returning []",
+                        type(e).__name__, e)
+            return []
+
+    async def fetch_futures_assets(self) -> list[str]:
+        """Underlyings with a TRADING PERPETUAL on Binance USD-M futures (public, no
+        key). 1000-multiplier tickers also yield the plain asset (1000PEPE -> PEPE)
+        so DEX pool legs match. [] on any failure."""
+        try:
+            data = await self._get_json(FUTURES_EXCHANGE_INFO_URL)
+            out = set()
+            for s in data.get("symbols") or []:
+                base = s.get("baseAsset")
+                if base and s.get("status") == "TRADING" and s.get("contractType") == "PERPETUAL":
+                    out.add(base)
+                    if base.startswith("1000"):
+                        out.add(base[4:])
+            return sorted(out)
+        except Exception as e:
+            log.warning("[BinanceClient] futures exchangeInfo failed (%s: %s) — returning []",
+                        type(e).__name__, e)
+            return []
 
     async def _fetch_public(self) -> list[dict]:
         """UNOFFICIAL public mirror of capital/config (no key). Keyless-dev fallback
