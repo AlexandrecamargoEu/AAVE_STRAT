@@ -35,6 +35,16 @@ class SqliteClient:
         sql = _MIGRATION_PATH.read_text(encoding="utf-8")
         await self._conn.executescript(sql)
         await self._conn.commit()
+        # In-place upgrades for columns added after a table first shipped.
+        # SQLite has no IF NOT EXISTS for columns — duplicate-column is the
+        # idempotency signal.
+        try:
+            await self._conn.execute(
+                "ALTER TABLE dex_pools_snapshot ADD COLUMN source TEXT NOT NULL DEFAULT 'llama'")
+        except Exception as e:
+            if "duplicate column" not in str(e).lower():
+                raise
+        await self._conn.commit()
 
     async def execute(self, sql: str, params: tuple | dict | None = None) -> None:
         assert self._conn is not None

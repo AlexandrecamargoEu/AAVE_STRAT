@@ -90,5 +90,6 @@ CREATE TABLE IF NOT EXISTS dex_pools_snapshot (
   volume_7d  REAL,
   apy_base   REAL,
   cex_match  TEXT NOT NULL,
+  source     TEXT NOT NULL DEFAULT 'llama',
   updated_at INTEGER NOT NULL
 );

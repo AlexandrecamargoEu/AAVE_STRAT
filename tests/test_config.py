@@ -107,3 +107,14 @@ def test_load_dex_types_shape():
     assert cfg["meta_markers"]["Concentrated"] == "CL"
     assert cfg["wrapper_map"]["WETH"] == "ETH"
     assert "Dexes" in cfg["dex_categories"]
+
+
+def test_load_gt_source_shape():
+    from config.config import load_gt_source
+    cfg = load_gt_source()
+    assert cfg["networks"]["solana"] == "Solana"
+    assert cfg["networks"]["sui-network"] == "Sui"      # PoC: 'sui' 404s
+    assert "uniswap" in cfg["covered_families"]
+    assert "near-intents" in cfg["exclude_dexes"]
+    for k in ("page_cap", "vol_stop_usd", "liq_floor_usd", "throttle_s"):
+        assert cfg[k] > 0

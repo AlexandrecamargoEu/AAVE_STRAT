@@ -35,6 +35,17 @@ def parse_fee_pct(pool_meta: str | None) -> float | None:
     return fee if 0 < fee <= _MAX_FEE_PCT else None
 
 
+def family_covered(dex_id: str, families: list[str]) -> bool:
+    """True when a GT dex id belongs to a DefiLlama-covered DEX family.
+    GT suffixes ids per chain/version (uniswap-v4-base, aerodrome-slipstream-3,
+    curve-base) — exact-id matching let ~100 dupes through on Base (PoC 12-jun).
+    Boundary-aware prefix: 'curve-base' matches family 'curve'; 'curvex' does NOT."""
+    for f in families:
+        if dex_id == f or dex_id.startswith(f + "-") or dex_id.startswith(f + "_"):
+            return True
+    return False
+
+
 def cex_match(symbol: str, binance_coins: set, wrapper_map: dict) -> str:
     if not binance_coins:
         return "?"

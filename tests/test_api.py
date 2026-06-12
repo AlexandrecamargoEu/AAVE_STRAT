@@ -548,3 +548,17 @@ async def test_dex_pools_endpoint_sorted_by_volume_nulls_last(app):
     r = rows[1]
     assert r["fee_pct"] == 0.05 and r["pool_type"] == "CL" and r["cex_match"] == "full"
     assert rows[2]["volume_1d"] is None and rows[2]["fee_pct"] is None
+
+
+async def test_dex_pools_carry_source(app):
+    app_, db = app
+    await db.executemany(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [("a", "Base", "uniswap-v3", "WETH-USDC", "CL", 0.05, 9e7, 1e8, 9e8, 114.4, "full", "llama", 1),
+         ("gt:solana:M", "Solana", "meteora", "SOL-USDC", "AMM", None, 5e6, 2e8, None, None, "full", "gt", 1)])
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        resp = await cli.get("/api/codee/dex/pools")
+    rows = {r["pool_id"]: r["source"] for r in resp.json()}
+    assert rows == {"a": "llama", "gt:solana:M": "gt"}

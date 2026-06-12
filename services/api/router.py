@@ -356,14 +356,14 @@ async def dex_pools(db: SqliteClient = Depends(get_db), limit: int = Query(500, 
     = 43) — Paul's 11-jun report. The UI fetches everything and filters client-side."""
     rows = await db.fetch_all("""
         SELECT pool_id, chain, project, symbol, pool_type, fee_pct, tvl_usd,
-               volume_1d, volume_7d, apy_base, cex_match, updated_at
+               volume_1d, volume_7d, apy_base, cex_match, source, updated_at
         FROM dex_pools_snapshot
         ORDER BY volume_1d DESC NULLS LAST
         LIMIT ?
     """, (limit,))
     return [DexPool(pool_id=r[0], chain=r[1], project=r[2], symbol=r[3], pool_type=r[4],
                     fee_pct=r[5], tvl_usd=r[6], volume_1d=r[7], volume_7d=r[8],
-                    apy_base=r[9], cex_match=r[10], updated_at=r[11]) for r in rows]
+                    apy_base=r[9], cex_match=r[10], source=r[11], updated_at=r[12]) for r in rows]
 
 
 @router.get("/pools/{pool_id}/history", response_model=list[PoolHistoryPoint])
