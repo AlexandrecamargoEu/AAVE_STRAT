@@ -9,6 +9,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -279,7 +280,11 @@ class PoolsIngestor:
                             continue
                         key = (chain, normalize_symbol(p["symbol"]))
                         lp = llama_pairs.get(key)
-                        if lp and lp.split("-")[0] == p["project"].split("-")[0]:
+                        # punctuation-insensitive: ston.fi/stonfi, flow-x/flowx-v3
+                        # all defeated the old split("-") root check (live, 12-jun)
+                        _ga = re.sub(r"[^a-z0-9]", "", p["project"].lower())
+                        _la = re.sub(r"[^a-z0-9]", "", lp.lower()) if lp else ""
+                        if lp and (_ga[:5] == _la[:5] or _ga in _la or _la in _ga):
                             log.warning("[GT] possible dup vs llama (%s %s: gt=%s llama=%s)"
                                         " — dedup map stale?", chain, p["symbol"], p["project"], lp)
                         rows.append((p["pool_id"], chain, p["project"], p["symbol"],

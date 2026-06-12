@@ -57,7 +57,10 @@
     "thalaswap",
     "dedust",
     "nostra",
-    "nest"
+    "nest",
+    "flow-x",
+    "stonfi",
+    "fullsail-finance"
   ],
   "exclude_dexes": [
     "near-intents"
