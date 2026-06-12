@@ -67,3 +67,26 @@ def test_gt_dex_types_known_gap_dexes():
     t = load_dex_types()["type_by_project"]
     assert t["meteora-dlmm"] == "LB" and t["meteora-damm-v2"] == "AMM"
     assert t["pumpswap"] == "AMM" and t["sunswap-v3"] == "CL"
+
+
+def test_resolve_protocol_volumes_fuzzy_name_match():
+    from services.dex.classify import resolve_protocol_volumes
+    overview = [
+        {"name": "DeDust", "total24h": 920857},
+        {"name": "Curve DEX", "total24h": 176000000},
+        {"name": "Orca", "total24h": 225000000},
+        {"name": "PumpSwap", "total24h": 40000000},
+        {"name": "SunSwap V3", "total24h": 51000000},
+        {"name": "Uniswap", "total24h": 999},           # must NOT leak onto unrelated ids
+        {"name": "NoVolume", "total24h": None},
+    ]
+    ours = ["dedust", "curve-dex", "orca-dex", "pumpswap", "sunswap-v3",
+            "hydrex-integral", "novolume"]
+    out = resolve_protocol_volumes(overview, ours)
+    assert out["dedust"] == 920857
+    assert out["curve-dex"] == 176000000          # 'curve-dex' == strip('Curve DEX')
+    assert out["orca-dex"] == 225000000           # suffix-dex tolerated
+    assert out["pumpswap"] == 40000000
+    assert out["sunswap-v3"] == 51000000
+    assert "hydrex-integral" not in out           # no match -> absent, never guessed
+    assert "novolume" not in out                  # null volume -> absent

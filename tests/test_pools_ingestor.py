@@ -644,3 +644,25 @@ async def test_gt_same_pool_on_two_pages_dedupes_before_insert(db, tmp_path, mon
     rows = await db.fetch_all(
         "SELECT pool_id, tvl_usd FROM dex_pools_snapshot WHERE source='gt' ORDER BY pool_id")
     assert rows == [("gt:solana:OTHER", 50000.0), ("gt:solana:SAMEPOOL", 500000.0)]  # first kept
+
+
+async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, monkeypatch):
+    """overview/dexs protocol volumes resolved to OUR project slugs, cached per tick."""
+    import json as _json
+    from config.config import settings
+    _gt_settings(monkeypatch, tmp_path)
+    cache = tmp_path / "dpv.json"
+    monkeypatch.setattr(settings, "DEX_PROTOCOL_VOLUMES_CACHE", str(cache), raising=False)
+
+    class StubDLVol(StubDefiLlamaCats):
+        async def fetch_dex_volumes(self):
+            return [{"name": "Uniswap V3", "total24h": 631000000},
+                    {"name": "DeDust", "total24h": 920857}]
+
+    ing = PoolsIngestor(db, StubDLVol([_dex_pool("d1", "Base", "uniswap-v3", "WETH-USDC")],
+                                      [], {"uniswap-v3": "Dexes"}),
+                        StubMerkl([]), gas=StubGas())
+    await ing.run_once(ts=5)
+    saved = _json.loads(cache.read_text())
+    assert saved["uniswap-v3"] == 631000000        # resolved to our slug
+    assert "dedust" not in saved                   # dedust has no rows this tick -> not resolved

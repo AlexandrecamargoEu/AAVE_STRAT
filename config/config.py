@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     BINANCE_WITHDRAW_CACHE: str = str(CONFIG_DIR.parent / "data" / "binance_withdraw.json")
     ACI_INCENTIVES_CACHE: str = str(CONFIG_DIR.parent / "data" / "aci_incentives.json")
     PROTOCOL_CATEGORIES_CACHE: str = str(CONFIG_DIR.parent / "data" / "protocol_categories.json")
+    DEX_PROTOCOL_VOLUMES_CACHE: str = str(CONFIG_DIR.parent / "data" / "dex_protocol_volumes.json")
     GAS_PRICES_CACHE: str = str(CONFIG_DIR.parent / "data" / "gas_prices.json")
 
 

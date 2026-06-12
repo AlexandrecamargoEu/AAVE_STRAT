@@ -562,3 +562,20 @@ async def test_dex_pools_carry_source(app):
         resp = await cli.get("/api/codee/dex/pools")
     rows = {r["pool_id"]: r["source"] for r in resp.json()}
     assert rows == {"a": "llama", "gt:solana:M": "gt"}
+
+
+async def test_dex_protocol_volumes_endpoint(app, tmp_path, monkeypatch):
+    import json as _json
+    from config.config import settings
+    app_, db = app
+    f = tmp_path / "dpv.json"
+    f.write_text(_json.dumps({"dedust": 920857.0}))
+    monkeypatch.setattr(settings, "DEX_PROTOCOL_VOLUMES_CACHE", str(f), raising=False)
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        resp = await cli.get("/api/codee/dex/protocol-volumes")
+    assert resp.status_code == 200 and resp.json() == {"dedust": 920857.0}
+    # absent cache -> {} fail-open
+    monkeypatch.setattr(settings, "DEX_PROTOCOL_VOLUMES_CACHE", str(tmp_path / "nope.json"), raising=False)
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        resp = await cli.get("/api/codee/dex/protocol-volumes")
+    assert resp.json() == {}

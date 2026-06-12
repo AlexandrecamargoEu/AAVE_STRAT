@@ -366,6 +366,16 @@ async def dex_pools(db: SqliteClient = Depends(get_db), limit: int = Query(500, 
                     apy_base=r[9], cex_match=r[10], source=r[11], updated_at=r[12]) for r in rows]
 
 
+@router.get("/dex/protocol-volumes")
+async def dex_protocol_volumes() -> dict:
+    """Protocol-level 24h volume per dex project (DefiLlama overview) — the grouped
+    view's fallback where per-pool volume is unavailable. {} when cache absent."""
+    try:
+        return json.loads(Path(settings.DEX_PROTOCOL_VOLUMES_CACHE).read_text())
+    except Exception:
+        return {}
+
+
 @router.get("/pools/{pool_id}/history", response_model=list[PoolHistoryPoint])
 async def pool_history(pool_id: str, db: SqliteClient = Depends(get_db),
                        d: int = Query(30, ge=1, le=365)):

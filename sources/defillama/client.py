@@ -13,6 +13,7 @@ SUPPLY_URL = "https://yields.llama.fi/pools"
 BORROW_URL = "https://yields.llama.fi/lendBorrow"
 CHART_URL_TMPL = "https://yields.llama.fi/chart/{pool_uuid}"
 PROTOCOLS_URL = "https://api.llama.fi/protocols"
+OVERVIEW_DEXS_URL = "https://api.llama.fi/overview/dexs?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true"
 
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=40)
 USER_AGENT = "codee/0.1"
@@ -50,6 +51,16 @@ class DefiLlamaClient:
         url = CHART_URL_TMPL.format(pool_uuid=pool_uuid)
         payload = await self._get_json(url)
         return payload.get("data", []) if isinstance(payload, dict) else payload
+
+    async def fetch_dex_volumes(self) -> list[dict]:
+        """Protocol-level 24h DEX volumes (DefiLlama's overview product — the number
+        the SITE shows per protocol; the yields feed has no per-pool volume for many
+        DEXes). Entries carry name/total24h. [] on unexpected shape."""
+        assert self._session is not None, "use as async context manager"
+        async with self._session.get(OVERVIEW_DEXS_URL) as resp:
+            resp.raise_for_status()
+            data = await resp.json(content_type=None)
+            return data.get("protocols") or []
 
     async def fetch_protocol_categories(self) -> dict[str, str]:
         """{project slug: category} from api.llama.fi/protocols (T2 actionable filter).

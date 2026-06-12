@@ -46,6 +46,37 @@ def family_covered(dex_id: str, families: list[str]) -> bool:
     return False
 
 
+def resolve_protocol_volumes(overview_protocols: list[dict], our_projects: list[str]) -> dict:
+    """{our project slug: protocol-level 24h volume} from DefiLlama overview/dexs.
+
+    The yields feed has no per-pool volume for many DEXes (dedust, curve, orca…);
+    the overview product carries the PROTOCOL aggregate under a display name.
+    Fuzzy match on alnum-stripped names: exact, then with a trailing 'dex'
+    dropped, then prefix containment (>=4 chars, longest candidate wins).
+    No match or null volume -> absent (advisory display data, never guessed)."""
+    def strip(x):
+        return re.sub(r"[^a-z0-9]", "", (x or "").lower())
+
+    by_name = {}
+    for p in overview_protocols:
+        n = strip(p.get("name"))
+        vol = p.get("total24h")
+        if n and vol is not None:
+            by_name[n] = vol
+    out = {}
+    for proj in our_projects:
+        sp = strip(proj)
+        candidates = []
+        for n, vol in by_name.items():
+            if sp == n or sp.removesuffix("dex") == n or sp == n.removesuffix("dex"):
+                candidates.append((2, len(n), vol))
+            elif len(min(sp, n, key=len)) >= 4 and (sp.startswith(n) or n.startswith(sp)):
+                candidates.append((1, len(n), vol))
+        if candidates:
+            out[proj] = max(candidates)[2]
+    return out
+
+
 def cex_match(symbol: str, binance_coins: set, wrapper_map: dict) -> str:
     if not binance_coins:
         return "?"

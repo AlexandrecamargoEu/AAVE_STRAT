@@ -26,7 +26,7 @@ from services.rewards.merkl_match import build_rebate_lookup, overlay_rebates
 from services.rewards.supply_incentives import overlay_supply_incentives
 from services.pools.validators import classify_pool
 from services.rewards.lav import is_token_known
-from services.dex.classify import classify_pool_type, parse_fee_pct, cex_match, family_covered
+from services.dex.classify import classify_pool_type, parse_fee_pct, cex_match, family_covered, resolve_protocol_volumes
 from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
 from sources.geckoterminal.parse import parse_gt_pool
 from services.pools.snapshot import apply_snapshot
@@ -153,6 +153,22 @@ class PoolsIngestor:
             await self._refresh_gt_pools(ts)
         except Exception:
             log.exception("[Ingestor] GT pools refresh failed (non-fatal)")
+
+        # Protocol-level DEX volumes (overview/dexs, ONE call) — grouped-view
+        # fallback where the yields feed has no per-pool volume (dedust, curve,
+        # orca…). Advisory display data; fail-open.
+        try:
+            dl2 = self._defillama or DefiLlamaClient()
+            async with dl2:
+                overview = await dl2.fetch_dex_volumes()
+            projs = [r[0] for r in await self.db.fetch_all(
+                "SELECT DISTINCT project FROM dex_pools_snapshot")]
+            vols = resolve_protocol_volumes(overview, projs)
+            vp = Path(settings.DEX_PROTOCOL_VOLUMES_CACHE)
+            vp.parent.mkdir(parents=True, exist_ok=True)
+            vp.write_text(json.dumps(vols))
+        except Exception:
+            log.exception("[Ingestor] dex protocol volumes fetch failed (non-fatal)")
 
         try:
             await self._refresh_gas_cache(ts)
