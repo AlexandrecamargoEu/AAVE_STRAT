@@ -30,6 +30,20 @@ fallback in the grouped view (overview/dexs, ~marked) where per-pool volume is a
 **Follow-ups:** CG API key for depth (Byreal); add mantle/berachain to gt_networks
 (Merchant Moe/Kodiak); DEX-vs-CEX price spread per pair (Guto step 2).
 
+## Per-leg Binance spot/futures + top-50 type/fee backfill — **✅ DONE + DEPLOYED (12-jun-2026, server HEAD afbec21)**
+
+Paul 12-jun: "usdc-sol = is sol on binance spot? On binance futures?" per pool, instead
+of % per platform. Shipped: (1) keyless public exchangeInfo fetches (spot ~437 assets,
+USD-M perps ~527) cached per tick w/ last-known-good; pure `cex_legs()` computes per-leg
+{spot, fut, wd} on read; UI shows S✓F✓ markers per leg (wd in tooltip), grouped "% CEX"
+column → "n/m fully spot-tradable". (2) Pool-type slug-suffix fallback (-v2/-amm→AMM,
+-v3/-clmm/-cl→CL, -dlmm→LB) + verified explicit entries (fluid-dex/turbos CL, wombat
+StableSwap, maverick-v2 LB) — cleared all 27 typeless top-50 DEXes. (3) Protocol-constant
+default fees for fixed-fee forks ONLY (uniswap-v2/sushiswap/quickswap/pangolin 0.3%,
+pancake-amm 0.25%; ~2k pools), read-time, flagged `fee_is_default`, rendered `0.3%*`;
+variable-fee DEXes (orca/curve/fluid) stay "—" — never guessed. Vol-7d protocol-level
+fallback (~marked, overview/dexs total7d) also shipped same day (fcb346a).
+
 ## Deposit capacity @ −1pp APY — **spec'd + planned, PARKED behind DEX radar (Paul's call)**
 
 Paul's metric ("how much can we deposit with APY only moving 1%"). Spec
