@@ -728,6 +728,31 @@ async def test_gt_ohlcv_enriches_7d_for_biggest_pools(db, tmp_path, monkeypatch)
     assert ("solana", "BIG") in gt.ohlcv_calls
 
 
+async def test_gt_ohlcv_carries_forward_and_converges(db, tmp_path, monkeypatch):
+    """7d is bounded per tick, so a pool keeps its last-known 7d across ticks
+    (carry-forward) and uncovered pools are fetched first — coverage converges
+    instead of leaving the same pools blank every tick (Paul: some GT still empty)."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 1, raising=False)
+    await db.execute(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+        " VALUES ('gt:solana:SML','Solana','meteora','SML-SOL','AMM',NULL,1e6,1e5,777.0,NULL,'none','gt',1)")
+    pages = {"solana": [[
+        _gt_raw("meteora", "BIG / SOL", "9000000", "5000000", "BIG"),    # new, uncovered
+        _gt_raw("meteora", "SML / SOL", "1000000", "100000", "SML"),     # already has 7d
+    ]]}
+    gt = StubGT(pages, ohlcv={"BIG": _ohlcv(50, 60, 70)})                # sum = 180
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    await ing.run_once(ts=2)
+    rows = dict(await db.fetch_all(
+        "SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='gt'"))
+    assert rows["gt:solana:BIG"] == 180.0           # uncovered fetched first (TOP_N=1)
+    assert rows["gt:solana:SML"] == 777.0           # carried forward, NOT re-fetched
+    assert ("solana", "SML") not in gt.ohlcv_calls  # its slot went to the uncovered BIG
+
+
 async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, monkeypatch):
     """overview/dexs protocol volumes resolved to OUR project slugs, cached per tick."""
     import json as _json

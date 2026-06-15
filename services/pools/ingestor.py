@@ -40,9 +40,10 @@ GT_BACKOFF_S = 65       # sleep after a 429 before the single retry; tests pin 0
 GT_TIME_BUDGET_S = 900  # wall-clock cap for the whole GT crawl — a sustained 429
                         # storm (65s per page) must delay, not devour, the tick;
                         # partial rows collected before the deadline are still written
-GT_OHLCV_TOP_N = 75     # GT pools API has no 7d window; enrich only the N biggest
-                        # GT pools (by liquidity) per tick from OHLCV/day — 1 call
-                        # each, rate-limited like the crawl. 0 disables.
+GT_OHLCV_TOP_N = 150    # GT pools API has no 7d window; per tick enrich up to N pools
+                        # from OHLCV/day (1 call each, rate-limited like the crawl) —
+                        # uncovered-first then biggest, with last-known-good carry
+                        # forward so coverage converges and never regresses. 0 disables.
 
 
 class PoolsIngestor:
@@ -340,14 +341,24 @@ class PoolsIngestor:
         # pages while we crawl (3.5-65s gaps), so the same pool can appear on two
         # consecutive pages -> PK violation (seen live 12-jun). Keep first occurrence.
         rows = list({r[0]: r for r in reversed(rows)}.values())
-        # Per-pool 7d: the GT pools API stops at 24h, so the biggest GT pools (by
-        # liquidity) get one OHLCV/day call each, summed (Paul 12-jun). Bounded by
-        # GT_OHLCV_TOP_N + the same wall-clock budget; fail-open per pool.
+        # Per-pool 7d: the GT pools API stops at 24h, so we sum OHLCV/day candles
+        # (Paul 12-jun). Two mechanisms keep coverage complete without blowing the
+        # rate limit: (1) CARRY-FORWARD — a pool keeps the last 7d we fetched (a 7d
+        # window barely moves hour to hour, so a few-hours-old value beats a blank);
+        # (2) per tick we OHLCV up to GT_OHLCV_TOP_N pools, UNCOVERED ones first then
+        # biggest-by-liquidity, so new pools converge to full coverage over a handful
+        # of ticks while the big pools that matter stay fresh. Fail-open per pool.
+        prev7 = {pid: v for pid, v in await self.db.fetch_all(
+            "SELECT pool_id, volume_7d FROM dex_pools_snapshot"
+            " WHERE source='gt' AND volume_7d IS NOT NULL")}
+        if prev7:
+            rows = [r[:8] + (r[8] if r[8] is not None else prev7.get(r[0]),) + r[9:] for r in rows]
         if GT_OHLCV_TOP_N and not deadline_hit:
-            top = sorted(rows, key=lambda r: r[6] or 0.0, reverse=True)[:GT_OHLCV_TOP_N]
+            # uncovered (no 7d yet) first, then by liquidity desc
+            order = sorted(rows, key=lambda r: (r[8] is not None, -(r[6] or 0.0)))
             enriched = {}
             async with gt:
-                for r in top:
+                for r in order[:GT_OHLCV_TOP_N]:
                     if time.monotonic() - t0 > GT_TIME_BUDGET_S:
                         log.warning("[GT] time budget hit during OHLCV — %d pools enriched",
                                     len(enriched))
@@ -359,7 +370,7 @@ class PoolsIngestor:
                         if v7 is not None:
                             enriched[r[0]] = v7
                     except Exception as e:
-                        log.warning("[GT] OHLCV %s failed (%s) — 7d left blank", r[0], e)
+                        log.warning("[GT] OHLCV %s failed (%s) — keeping prior 7d", r[0], e)
                     if sleep_s:
                         await asyncio.sleep(sleep_s)
             if enriched:
