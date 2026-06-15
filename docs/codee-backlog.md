@@ -57,12 +57,17 @@ verified against the prod DB + logs (authorized reads via `_ssh_helper`):
   fill order to volume_1d desc (696ad65). **Verified: magma 7d=$13.7M, top-8-by-volume all
   filled, coverage 35%→53%.**
 - **Tail froze in steady state** (only top-50 refreshed each tick): added per-pool
-  volume_7d_at timestamp + rotation — uncovered-first by volume, then covered by oldest fetch,
-  so all ~260 pools refresh on a ~5h cycle all day, never freezing (97b120f).
-**Hard limiter = GT free rate limit (~50 successful OHLCV/tick); a CoinGecko API key lifts it
-to one-tick full + hourly refresh** (backlog follow-up). DefiLlama protocol fallback can't help
-GT DEXes that report null volume there (10KSwap/JediSwap). LESSON: my repeated deploys kept
-restarting the service mid-cycle (~25min/GT cycle), which masked progress — let a cycle finish
+  volume_7d_at timestamp + rotation — uncovered-first by volume, then covered by oldest fetch (97b120f).
+- **FINAL design — ACCUMULATION (47e0ddd):** verified (full CoinGecko onchain doc + live probes)
+  that NO endpoint gives a 7d per pool — every pool endpoint incl. megafilter caps at h24; only
+  OHLCV has multi-day. So rotation replaced by accumulation: new table `dex_pool_volume_daily`
+  (pool_id, day, volume_usd); each tick records today's 24h from the crawl (FREE); OHLCV seeds a
+  pool's prior 6 days ONCE (volume-first, rate-limited); volume_7d = SUM(last 7 days), shown only
+  when all 7 present; older days pruned. Steady state = free + daily-fresh, no rate-limit fight.
+  One-time ~5h re-seed after deploy (daily table starts empty). volume_7d_at column now unused.
+**A CoinGecko API key would make the seed instant** (backlog follow-up). DefiLlama protocol
+fallback can't help GT DEXes that report null volume there (10KSwap/JediSwap). LESSON: repeated
+deploys restart the service mid-cycle (~25min/GT cycle), masking progress — let a cycle finish
 before re-checking.
 
 ## Group-by-chain view — **✅ DONE + DEPLOYED (12-jun-2026, server HEAD 8b5f486)**
