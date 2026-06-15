@@ -92,6 +92,24 @@ def test_resolve_protocol_volumes_fuzzy_name_match():
     assert "novolume" not in out                  # both windows null -> absent
 
 
+def test_resolve_protocol_volumes_alias_for_renamed_dex():
+    """Renamed DEXes the fuzzy matcher can't bridge get an explicit alias
+    (our slug -> DefiLlama name/slug). Paul 12-jun: rhea-finance (GT) is the
+    renamed Ref Finance = DefiLlama 'Rhea Dex', so its $130M 7d was lost."""
+    from services.dex.classify import resolve_protocol_volumes
+    overview = [
+        {"name": "Rhea Dex", "total24h": 18248853, "total7d": 130441008},
+        {"name": "Curve DEX", "total24h": 176000000, "total7d": 1190000000},
+    ]
+    ours = ["rhea-finance", "curve-dex"]
+    assert "rhea-finance" not in resolve_protocol_volumes(overview, ours)
+    out = resolve_protocol_volumes(overview, ours, aliases={"rhea-finance": "rhea-dex"})
+    assert out["rhea-finance"] == {"d1": 18248853, "d7": 130441008}
+    assert out["curve-dex"] == {"d1": 176000000, "d7": 1190000000}  # fuzzy still works
+    out2 = resolve_protocol_volumes(overview, ["mystery"], aliases={"mystery": "nowhere"})
+    assert "mystery" not in out2
+
+
 def test_cex_legs_per_leg_spot_futures_withdraw():
     """Paul 12-jun: per pool, per LEG — is the asset on Binance spot? futures?
     (instead of one aggregated icon / % per platform). Wrapper folding applies."""

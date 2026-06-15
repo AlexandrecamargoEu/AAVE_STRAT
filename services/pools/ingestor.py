@@ -179,7 +179,8 @@ class PoolsIngestor:
                 overview = await dl2.fetch_dex_volumes()
             projs = [r[0] for r in await self.db.fetch_all(
                 "SELECT DISTINCT project FROM dex_pools_snapshot")]
-            vols = resolve_protocol_volumes(overview, projs)
+            vols = resolve_protocol_volumes(
+                overview, projs, aliases=load_dex_types().get("protocol_volume_aliases"))
             vp = Path(settings.DEX_PROTOCOL_VOLUMES_CACHE)
             vp.parent.mkdir(parents=True, exist_ok=True)
             vp.write_text(json.dumps(vols))

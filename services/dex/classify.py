@@ -80,26 +80,39 @@ def cex_legs(symbol: str, spot: set, futures: set, withdraw: set, wrapper_map: d
     return out
 
 
-def resolve_protocol_volumes(overview_protocols: list[dict], our_projects: list[str]) -> dict:
+def resolve_protocol_volumes(overview_protocols: list[dict], our_projects: list[str],
+                             aliases: dict | None = None) -> dict:
     """{our project slug: {"d1": 24h vol, "d7": 7d vol}} from DefiLlama overview/dexs.
 
     The yields feed has no per-pool volume for many DEXes (dedust, curve, orca…);
     the overview product carries the PROTOCOL aggregate under a display name.
-    Fuzzy match on alnum-stripped names: exact, then with a trailing 'dex'
-    dropped, then prefix containment (>=4 chars, longest candidate wins).
-    No match, or both windows null -> absent (advisory display data, never
-    guessed); a single missing window stays None."""
+    `aliases` ({our slug: DefiLlama name/slug}) wins first — for renames the fuzzy
+    matcher can't bridge (rhea-finance = DefiLlama 'Rhea Dex'/ref-finance). Then
+    fuzzy on alnum-stripped names: exact, trailing 'dex' dropped, then prefix
+    containment (>=4 chars, longest candidate wins). No match, or both windows
+    null -> absent (advisory display data, never guessed); a missing window stays None."""
     def strip(x):
         return re.sub(r"[^a-z0-9]", "", (x or "").lower())
 
+    aliases = aliases or {}
     by_name = {}
     for p in overview_protocols:
-        n = strip(p.get("name"))
         vols = {"d1": p.get("total24h"), "d7": p.get("total7d")}
-        if n and (vols["d1"] is not None or vols["d7"] is not None):
-            by_name[n] = vols
+        if vols["d1"] is None and vols["d7"] is None:
+            continue
+        # index under every identifier the protocol exposes so an alias can target
+        # name, slug or module ("Rhea Dex" / "rhea-dex" / "ref-finance")
+        for key in (p.get("name"), p.get("slug"), p.get("module")):
+            n = strip(key)
+            if n:
+                by_name.setdefault(n, vols)
     out = {}
     for proj in our_projects:
+        if proj in aliases:
+            hit = by_name.get(strip(aliases[proj]))
+            if hit is not None:
+                out[proj] = hit
+            continue
         sp = strip(proj)
         candidates = []
         for n, vols in by_name.items():

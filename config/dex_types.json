@@ -28,6 +28,9 @@
     "mim-swap": "StableSwap", "ferro": "StableSwap",
     "bex": "Weighted"
   },
+  "protocol_volume_aliases": {
+    "rhea-finance": "rhea-dex"
+  },
   "default_fee_by_project": {
     "uniswap-v2": 0.3, "sushiswap": 0.3, "pancakeswap-amm": 0.25,
     "quickswap-dex": 0.3, "pangolin-v2": 0.3, "mdex": 0.3
