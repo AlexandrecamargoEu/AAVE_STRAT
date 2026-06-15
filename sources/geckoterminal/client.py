@@ -40,3 +40,18 @@ class GeckoTerminalClient:
             resp.raise_for_status()
             data = await resp.json(content_type=None)
             return data.get("data") or []
+
+    async def fetch_pool_ohlcv_day(self, network: str, pool_address: str,
+                                   limit: int = 7) -> list[list]:
+        """Daily OHLCV candles for one pool (newest first). The pools API stops at a
+        24h volume window; summing these daily volumes is the only per-pool 7d GT
+        exposes. Returns the ohlcv_list ([ts,o,h,l,c,volume]); RateLimited on 429."""
+        assert self._session is not None, "use as async context manager"
+        url = f"{BASE_URL}/networks/{network}/pools/{pool_address}/ohlcv/day"
+        async with self._session.get(url, params={"aggregate": 1, "limit": limit},
+                                     headers={"Accept": "application/json"}) as resp:
+            if resp.status == 429:
+                raise RateLimited(network)
+            resp.raise_for_status()
+            data = await resp.json(content_type=None)
+            return ((data.get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []

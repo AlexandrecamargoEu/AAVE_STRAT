@@ -34,3 +34,16 @@ def test_parse_malformed_returns_none():
 def test_parse_missing_volume_is_none_not_zero():
     raw = _raw(); raw["attributes"]["volume_usd"] = {}
     assert parse_gt_pool(raw, "x", "X")["volume_1d"] is None
+
+
+def test_sum_recent_volume_from_ohlcv():
+    """GT pools API has no 7d window; OHLCV /day candles summed give a real per-pool
+    7d (Paul 12-jun). Candle = [ts, o, h, l, c, volume]; sum the volume column."""
+    from sources.geckoterminal.parse import sum_recent_volume
+    candles = [[100 - i, 1, 1, 1, 1, float(v)] for i, v in
+               enumerate([10, 20, 30, 40, 50, 60, 70, 80, 90])]
+    assert sum_recent_volume(candles, days=7) == 280   # 10+20+...+70
+    assert sum_recent_volume(candles[:3], days=7) == 60  # fewer than 7 -> sum what exists
+    assert sum_recent_volume([], days=7) is None          # nothing -> None, never 0
+    assert sum_recent_volume(None, days=7) is None
+    assert sum_recent_volume([[1, 1, 1, 1, 1, "x"], [2, 1, 1, 1, 1, 5]], days=7) == 5

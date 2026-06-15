@@ -8,6 +8,23 @@ trip the "CL" prefix marker)."""
 from services.dex.classify import parse_fee_pct
 
 
+def sum_recent_volume(ohlcv_list, days: int = 7):
+    """Sum the volume column of the `days` most recent OHLCV candles -> a real
+    per-pool window the GT pools API doesn't expose (it stops at 24h). Candle is
+    [ts, open, high, low, close, volume], newest first. Non-numeric volumes are
+    skipped; empty/None -> None (never a misleading 0)."""
+    if not ohlcv_list:
+        return None
+    total = None
+    for candle in ohlcv_list[:days]:
+        try:
+            v = float(candle[5])
+        except (TypeError, ValueError, IndexError):
+            continue
+        total = v if total is None else total + v
+    return total
+
+
 def parse_gt_pool(raw: dict, gt_network: str, chain: str) -> dict | None:
     try:
         a = raw["attributes"]

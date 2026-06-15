@@ -557,12 +557,20 @@ def _gt_raw(dex, name, reserve, vol, addr):
             "relationships": {"dex": {"data": {"id": dex}}}}
 
 
+def _ohlcv(*vols):
+    """newest-first daily candles [ts,o,h,l,c,volume] from a list of volumes."""
+    return [[100 - i, 1, 1, 1, 1, float(v)] for i, v in enumerate(vols)]
+
+
 class StubGT:
     """pages: {network: [page1_list, page2_list, ...]}; raises like the real client."""
-    def __init__(self, pages, rate_limited_on=None):
+    def __init__(self, pages, rate_limited_on=None, ohlcv=None, ohlcv_raise=None):
         self.pages = pages
         self.rate_limited_on = rate_limited_on or set()   # {(network, page)}
         self.calls = []
+        self.ohlcv = ohlcv or {}            # {address: candle list}
+        self.ohlcv_raise = set(ohlcv_raise or [])
+        self.ohlcv_calls = []
     async def __aenter__(self): return self
     async def __aexit__(self, *a): pass
     async def fetch_network_pools(self, network, page):
@@ -573,6 +581,12 @@ class StubGT:
             raise RateLimited(network)
         plist = self.pages.get(network, [])
         return plist[page - 1] if page <= len(plist) else []
+    async def fetch_pool_ohlcv_day(self, network, address, limit=7):
+        from sources.geckoterminal.client import RateLimited
+        self.ohlcv_calls.append((network, address))
+        if address in self.ohlcv_raise:
+            raise RateLimited(network)
+        return self.ohlcv.get(address, [])
 
 
 def _gt_settings(monkeypatch, tmp_path):
@@ -685,6 +699,33 @@ async def test_gt_same_pool_on_two_pages_dedupes_before_insert(db, tmp_path, mon
     rows = await db.fetch_all(
         "SELECT pool_id, tvl_usd FROM dex_pools_snapshot WHERE source='gt' ORDER BY pool_id")
     assert rows == [("gt:solana:OTHER", 50000.0), ("gt:solana:SAMEPOOL", 500000.0)]  # first kept
+
+
+async def test_gt_ohlcv_enriches_7d_for_biggest_pools(db, tmp_path, monkeypatch):
+    """Paul 12-jun: GT pools have no 7d in the pools API; enrich the BIGGEST ones
+    (top-N by liquidity) from the OHLCV/day endpoint. Smaller pools stay None;
+    an OHLCV failure is fail-open (that pool stays None, the rest still enrich)."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 2, raising=False)
+    pages = {"solana": [[
+        _gt_raw("meteora", "BIG / SOL", "9000000", "5000000", "BIG"),    # top liq -> enrich
+        _gt_raw("meteora", "MID / SOL", "5000000", "3000000", "MID"),    # 2nd -> enrich (will fail)
+        _gt_raw("meteora", "SML / SOL", "1000000", "1000000", "SML"),    # below top-N -> stays None
+    ]]}
+    gt = StubGT(pages,
+                ohlcv={"BIG": _ohlcv(100, 200, 300, 400, 500, 600, 700, 800),  # sum first 7 = 2800
+                       "MID": _ohlcv(10, 20, 30)},
+                ohlcv_raise={"MID"})                                     # OHLCV down for MID
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    await ing.run_once(ts=42)
+    rows = dict(await db.fetch_all(
+        "SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='gt'"))
+    assert rows["gt:solana:BIG"] == 2800.0          # OHLCV-summed real 7d
+    assert rows["gt:solana:MID"] is None            # OHLCV error -> fail-open None
+    assert rows["gt:solana:SML"] is None            # below top-N -> never called
+    assert ("solana", "SML") not in gt.ohlcv_calls  # budget respected
+    assert ("solana", "BIG") in gt.ohlcv_calls
 
 
 async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, monkeypatch):

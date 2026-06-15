@@ -28,7 +28,7 @@ from services.pools.validators import classify_pool
 from services.rewards.lav import is_token_known
 from services.dex.classify import classify_pool_type, parse_fee_pct, cex_match, family_covered, resolve_protocol_volumes
 from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
-from sources.geckoterminal.parse import parse_gt_pool
+from sources.geckoterminal.parse import parse_gt_pool, sum_recent_volume
 from services.pools.snapshot import apply_snapshot
 from services.pools.aggregator import compute_aggregates
 
@@ -40,6 +40,9 @@ GT_BACKOFF_S = 65       # sleep after a 429 before the single retry; tests pin 0
 GT_TIME_BUDGET_S = 900  # wall-clock cap for the whole GT crawl — a sustained 429
                         # storm (65s per page) must delay, not devour, the tick;
                         # partial rows collected before the deadline are still written
+GT_OHLCV_TOP_N = 75     # GT pools API has no 7d window; enrich only the N biggest
+                        # GT pools (by liquidity) per tick from OHLCV/day — 1 call
+                        # each, rate-limited like the crawl. 0 disables.
 
 
 class PoolsIngestor:
@@ -337,6 +340,30 @@ class PoolsIngestor:
         # pages while we crawl (3.5-65s gaps), so the same pool can appear on two
         # consecutive pages -> PK violation (seen live 12-jun). Keep first occurrence.
         rows = list({r[0]: r for r in reversed(rows)}.values())
+        # Per-pool 7d: the GT pools API stops at 24h, so the biggest GT pools (by
+        # liquidity) get one OHLCV/day call each, summed (Paul 12-jun). Bounded by
+        # GT_OHLCV_TOP_N + the same wall-clock budget; fail-open per pool.
+        if GT_OHLCV_TOP_N and not deadline_hit:
+            top = sorted(rows, key=lambda r: r[6] or 0.0, reverse=True)[:GT_OHLCV_TOP_N]
+            enriched = {}
+            async with gt:
+                for r in top:
+                    if time.monotonic() - t0 > GT_TIME_BUDGET_S:
+                        log.warning("[GT] time budget hit during OHLCV — %d pools enriched",
+                                    len(enriched))
+                        break
+                    _, net_id, addr = r[0].split(":", 2)
+                    try:
+                        candles = await gt.fetch_pool_ohlcv_day(net_id, addr, limit=7)
+                        v7 = sum_recent_volume(candles, days=7)
+                        if v7 is not None:
+                            enriched[r[0]] = v7
+                    except Exception as e:
+                        log.warning("[GT] OHLCV %s failed (%s) — 7d left blank", r[0], e)
+                    if sleep_s:
+                        await asyncio.sleep(sleep_s)
+            if enriched:
+                rows = [r[:8] + (enriched.get(r[0], r[8]),) + r[9:] for r in rows]
         await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='gt'")
         await self.db.executemany(
             "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
