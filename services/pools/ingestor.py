@@ -337,7 +337,7 @@ class PoolsIngestor:
                                                         dexcfg["type_by_project"], dexcfg["meta_markers"]),
                                      p["fee_pct"], p["tvl_usd"], p["volume_1d"], None, None,
                                      cex_match(p["symbol"], coins, dexcfg["wrapper_map"]),
-                                     "gt", ts))
+                                     "gt", ts, None))   # ...None = volume_7d_at (set on OHLCV fetch)
                     if page_max_vol < cfg["vol_stop_usd"]:
                         break
                     if sleep_s:
@@ -350,26 +350,29 @@ class PoolsIngestor:
         # consecutive pages -> PK violation (seen live 12-jun). Keep first occurrence.
         rows = list({r[0]: r for r in reversed(rows)}.values())
         # Per-pool 7d: the GT pools API stops at 24h, so we sum OHLCV/day candles
-        # (Paul 12-jun). Two mechanisms keep coverage complete without blowing the
-        # rate limit: (1) CARRY-FORWARD — a pool keeps the last 7d we fetched (a 7d
-        # window barely moves hour to hour, so a few-hours-old value beats a blank);
-        # (2) per tick we OHLCV up to GT_OHLCV_TOP_N pools, UNCOVERED ones first then
-        # biggest-by-liquidity, so new pools converge to full coverage over a handful
-        # of ticks while the big pools that matter stay fresh. Fail-open per pool.
-        prev7 = {pid: v for pid, v in await self.db.fetch_all(
-            "SELECT pool_id, volume_7d FROM dex_pools_snapshot"
+        # (Paul 12-jun). CARRY-FORWARD with a per-pool fetch timestamp (volume_7d_at)
+        # keeps every pool's 7d and remembers WHEN it was fetched. Each tick OHLCVs up
+        # to GT_OHLCV_TOP_N pools chosen as: UNCOVERED first (by volume, so the top of
+        # the user's volume-sorted list fills first — magma), then COVERED by oldest
+        # fetch (rotation, so all ~260 pools refresh on a ~5h cycle through the day
+        # instead of the tail freezing). Fail-open per pool; OHLCV runs on its own
+        # budget (the crawl routinely exhausts GT_TIME_BUDGET_S — gating on its
+        # deadline gave 0% coverage in prod, 15-jun).
+        prev7 = {pid: (v, at) for pid, v, at in await self.db.fetch_all(
+            "SELECT pool_id, volume_7d, volume_7d_at FROM dex_pools_snapshot"
             " WHERE source='gt' AND volume_7d IS NOT NULL")}
         if prev7:
-            rows = [r[:8] + (r[8] if r[8] is not None else prev7.get(r[0]),) + r[9:] for r in rows]
+            def _carry(r):
+                if r[8] is None and r[0] in prev7:
+                    v, at = prev7[r[0]]
+                    return r[:8] + (v,) + r[9:13] + (at,)
+                return r
+            rows = [_carry(r) for r in rows]
         if GT_OHLCV_TOP_N:
-            # uncovered (no 7d yet) first, then by VOLUME-1d desc — MUST match the
-            # table's sort (volume), so the pools the user actually sees at the top of
-            # the list fill first. Ordering by TVL instead left high-volume/low-TVL
-            # pools (magma: $1.7M/day on $1.8M TVL) stuck behind parked $100M-TVL Tron
-            # pools forever (Paul, 15-jun). INDEPENDENT budget: the crawl often exhausts
-            # GT_TIME_BUDGET_S, so gating OHLCV on the crawl deadline starved it
-            # (prod 0%). OHLCV is fail-open + self-throttled, runs on its own clock.
-            order = sorted(rows, key=lambda r: (r[8] is not None, -(r[7] or 0.0)))
+            # uncovered (7d None) first by volume desc; covered by oldest fetch asc
+            order = sorted(rows, key=lambda r: (
+                r[8] is not None,
+                (r[13] or 0) if r[8] is not None else -(r[7] or 0.0)))
             enriched = {}
             t_oh = time.monotonic()
             async with gt:
@@ -395,12 +398,13 @@ class PoolsIngestor:
                     if nap:
                         await asyncio.sleep(nap)
             if enriched:
-                rows = [r[:8] + (enriched.get(r[0], r[8]),) + r[9:] for r in rows]
+                rows = [(r[:8] + (enriched[r[0]],) + r[9:13] + (ts,)) if r[0] in enriched
+                        else r for r in rows]
         await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='gt'")
         await self.db.executemany(
             "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
-            " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+            " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source,"
+            " updated_at, volume_7d_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     async def _refresh_dex_snapshot(self, supply: list[dict], categories: dict, ts: int) -> None:
         """DEX pair pools (category Dexes, 'A-B' symbol, TVL >= $10k) classified by

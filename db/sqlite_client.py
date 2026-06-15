@@ -44,6 +44,14 @@ class SqliteClient:
         except Exception as e:
             if "duplicate column" not in str(e).lower():
                 raise
+        # when a row's volume_7d was last (re)fetched — drives GT OHLCV refresh
+        # rotation so every pool's 7d stays current through the day, not just once
+        try:
+            await self._conn.execute(
+                "ALTER TABLE dex_pools_snapshot ADD COLUMN volume_7d_at INTEGER")
+        except Exception as e:
+            if "duplicate column" not in str(e).lower():
+                raise
         await self._conn.commit()
 
     async def execute(self, sql: str, params: tuple | dict | None = None) -> None:

@@ -755,6 +755,35 @@ async def test_gt_ohlcv_carries_forward_and_converges(db, tmp_path, monkeypatch)
     assert ("solana", "SML") not in gt.ohlcv_calls  # its slot went to the uncovered BIG
 
 
+async def test_gt_ohlcv_refreshes_oldest_first_for_freshness(db, tmp_path, monkeypatch):
+    """Once all pools are covered, the budget rotates by OLDEST fetch (volume_7d_at)
+    so every pool's 7d stays current through the day instead of the tail freezing
+    (Paul 15-jun: 'how does it keep updating as the day goes on'). Both pools below
+    are already covered; only the stalest is re-fetched this tick."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 1, raising=False)
+    await db.executemany(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source,"
+        " updated_at, volume_7d_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [("gt:solana:OLD", "Solana", "meteora", "OLD-SOL", "AMM", None, 1e6, 5e5, 111.0, None, "none", "gt", 1, 100),
+         ("gt:solana:NEW", "Solana", "meteora", "NEW-SOL", "AMM", None, 9e6, 9e5, 222.0, None, "none", "gt", 1, 900)])
+    pages = {"solana": [[
+        _gt_raw("meteora", "OLD / SOL", "1000000", "500000", "OLD"),   # stale -> refresh
+        _gt_raw("meteora", "NEW / SOL", "9000000", "900000", "NEW"),   # fresh -> skip this tick
+    ]]}
+    gt = StubGT(pages, ohlcv={"OLD": _ohlcv(7, 8, 9), "NEW": _ohlcv(1, 2, 3)})  # OLD sum=24
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    await ing.run_once(ts=1000)
+    rows = {r[0]: (r[1], r[2]) for r in await db.fetch_all(
+        "SELECT pool_id, volume_7d, volume_7d_at FROM dex_pools_snapshot WHERE source='gt'")}
+    assert rows["gt:solana:OLD"] == (24.0, 1000)    # stalest refreshed, timestamp bumped
+    assert rows["gt:solana:NEW"] == (222.0, 900)    # fresher one carried forward untouched
+    assert ("solana", "NEW") not in gt.ohlcv_calls  # higher volume but fresher -> not refetched
+    assert ("solana", "OLD") in gt.ohlcv_calls
+
+
 async def test_gt_ohlcv_runs_on_its_own_budget(db, tmp_path, monkeypatch):
     """OHLCV has an INDEPENDENT budget — a crawl that exhausts GT_TIME_BUDGET_S must
     not starve it (prod 15-jun: crawl ate 900s every tick -> 0% 7d). Budget 0 here
