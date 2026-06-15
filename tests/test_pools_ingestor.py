@@ -702,31 +702,32 @@ async def test_gt_same_pool_on_two_pages_dedupes_before_insert(db, tmp_path, mon
     assert rows == [("gt:solana:OTHER", 50000.0), ("gt:solana:SAMEPOOL", 500000.0)]  # first kept
 
 
-async def test_gt_ohlcv_enriches_7d_for_biggest_pools(db, tmp_path, monkeypatch):
-    """Paul 12-jun: GT pools have no 7d in the pools API; enrich the BIGGEST ones
-    (top-N by liquidity) from the OHLCV/day endpoint. Smaller pools stay None;
-    an OHLCV failure is fail-open (that pool stays None, the rest still enrich)."""
+async def test_gt_ohlcv_enriches_by_volume_not_tvl(db, tmp_path, monkeypatch):
+    """GT 7d enrichment is ordered by VOLUME (matching the table's sort), NOT TVL —
+    a high-volume/low-TVL pool (magma: $1.7M/day on $1.8M TVL) must fill before a
+    parked high-TVL/low-volume pool, else the pools at the top of the user's list
+    never fill (Paul, 15-jun). _gt_raw args are (dex,name,reserve/TVL,vol,addr)."""
     _gt_settings(monkeypatch, tmp_path)
     monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 2, raising=False)
     pages = {"solana": [[
-        _gt_raw("meteora", "BIG / SOL", "9000000", "5000000", "BIG"),    # top liq -> enrich
-        _gt_raw("meteora", "MID / SOL", "5000000", "3000000", "MID"),    # 2nd -> enrich (will fail)
-        _gt_raw("meteora", "SML / SOL", "1000000", "1000000", "SML"),    # below top-N -> stays None
+        _gt_raw("meteora", "HV / SOL", "1000000", "9000000", "HV"),   # low TVL, HIGH vol -> enrich 1st
+        _gt_raw("meteora", "MV / SOL", "2000000", "5000000", "MV"),   # mid vol -> enrich (will fail)
+        _gt_raw("meteora", "HT / SOL", "9000000", "1000000", "HT"),   # HIGH TVL, low vol -> NOT reached
     ]]}
     gt = StubGT(pages,
-                ohlcv={"BIG": _ohlcv(100, 200, 300, 400, 500, 600, 700, 800),  # sum first 7 = 2800
-                       "MID": _ohlcv(10, 20, 30)},
-                ohlcv_raise={"MID"})                                     # OHLCV down for MID
+                ohlcv={"HV": _ohlcv(100, 200, 300, 400, 500, 600, 700, 800),  # sum first 7 = 2800
+                       "MV": _ohlcv(10, 20, 30)},
+                ohlcv_raise={"MV"})                                     # OHLCV down for MV
     ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
                         StubMerkl([]), gas=StubGas(), gt=gt)
     await ing.run_once(ts=42)
     rows = dict(await db.fetch_all(
         "SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='gt'"))
-    assert rows["gt:solana:BIG"] == 2800.0          # OHLCV-summed real 7d
-    assert rows["gt:solana:MID"] is None            # OHLCV error -> fail-open None
-    assert rows["gt:solana:SML"] is None            # below top-N -> never called
-    assert ("solana", "SML") not in gt.ohlcv_calls  # budget respected
-    assert ("solana", "BIG") in gt.ohlcv_calls
+    assert rows["gt:solana:HV"] == 2800.0           # highest volume -> enriched first
+    assert rows["gt:solana:MV"] is None             # OHLCV error -> fail-open None
+    assert rows["gt:solana:HT"] is None             # highest TVL but lowest vol -> NOT reached
+    assert ("solana", "HT") not in gt.ohlcv_calls   # proves VOLUME order, not TVL
+    assert ("solana", "HV") in gt.ohlcv_calls
 
 
 async def test_gt_ohlcv_carries_forward_and_converges(db, tmp_path, monkeypatch):

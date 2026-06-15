@@ -362,11 +362,14 @@ class PoolsIngestor:
         if prev7:
             rows = [r[:8] + (r[8] if r[8] is not None else prev7.get(r[0]),) + r[9:] for r in rows]
         if GT_OHLCV_TOP_N:
-            # uncovered (no 7d yet) first, then by liquidity desc. INDEPENDENT budget:
-            # the crawl often exhausts GT_TIME_BUDGET_S, so gating OHLCV on the crawl
-            # deadline starved it (prod 0% coverage). OHLCV is cheaper (no 429 backoff)
-            # and fail-open, so it runs regardless on its own clock.
-            order = sorted(rows, key=lambda r: (r[8] is not None, -(r[6] or 0.0)))
+            # uncovered (no 7d yet) first, then by VOLUME-1d desc — MUST match the
+            # table's sort (volume), so the pools the user actually sees at the top of
+            # the list fill first. Ordering by TVL instead left high-volume/low-TVL
+            # pools (magma: $1.7M/day on $1.8M TVL) stuck behind parked $100M-TVL Tron
+            # pools forever (Paul, 15-jun). INDEPENDENT budget: the crawl often exhausts
+            # GT_TIME_BUDGET_S, so gating OHLCV on the crawl deadline starved it
+            # (prod 0%). OHLCV is fail-open + self-throttled, runs on its own clock.
+            order = sorted(rows, key=lambda r: (r[8] is not None, -(r[7] or 0.0)))
             enriched = {}
             t_oh = time.monotonic()
             async with gt:
