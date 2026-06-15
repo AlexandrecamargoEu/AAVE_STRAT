@@ -44,21 +44,26 @@ pancake-amm 0.25%; ~2k pools), read-time, flagged `fee_is_default`, rendered `0.
 variable-fee DEXes (orca/curve/fluid) stay "—" — never guessed. Vol-7d protocol-level
 fallback (~marked, overview/dexs total7d) also shipped same day (fcb346a).
 
-## GT 7d per-pool via OHLCV — **✅ FIXED + CONVERGING (15-jun-2026, server HEAD 0f63a53)**
+## GT 7d per-pool via OHLCV — **✅ FIXED + LIVE (15-jun-2026, server HEAD 97b120f)**
 
-GT pools have no 7d in the pools API; we sum OHLCV/day candles. First cut shipped but prod
-showed **0% coverage** — root cause (via prod DB + logs): the GT crawl ate the entire 900s
-GT_TIME_BUDGET_S every tick and the OHLCV block was gated on `not deadline_hit`, so it never
-ran. Fixes: (1) OHLCV gets its OWN budget (GT_OHLCV_BUDGET_S=600), decoupled from the crawl
-deadline (ea3c1c9); (2) on a 429 the OHLCV loop naps 20s to let GeckoTerminal's per-minute
-quota recover — 429s cluster once the crawl drains it (0f63a53). Verified climbing live:
-0% → 17% → 35%, ~50 pools/tick, accumulating via carry-forward (never regresses). **The
-watched small pools (magma/jediswap/10kswap) are LAST to fill** because fill order is
-biggest-uncovered-first — their OHLCV works (magma 7d=$13.7M, confirmed), they just queue
-behind the $50-180M Tron sunswap pools. Full coverage in ~4-5 ticks (~5h). **Hard limiter =
-GT free rate limit (~50 successful OHLCV/tick); a CoinGecko API key would lift it to one-tick
-coverage** (already a backlog follow-up). DefiLlama protocol fallback can't help GT DEXes that
-report null volume there (10KSwap/JediSwap).
+GT pools have no 7d in the pools API; we sum OHLCV/day candles. Took several rounds, each
+verified against the prod DB + logs (authorized reads via `_ssh_helper`):
+- **0% coverage** — crawl ate all 900s GT_TIME_BUDGET_S; OHLCV gated on `not deadline_hit`
+  → never ran. Gave OHLCV its own GT_OHLCV_BUDGET_S=600 clock (ea3c1c9).
+- **~66% of OHLCV calls 429'd** (crawl drains GT's minute quota) → 20s recovery nap on 429
+  (0f63a53). ~50 enriched/tick.
+- **Top-of-list pools never filled** (magma): fill order was by TVL but the table sorts by
+  VOLUME — magma ($1.7M/day on $1.8M TVL) sat behind parked $50-180M-TVL Tron pools. Switched
+  fill order to volume_1d desc (696ad65). **Verified: magma 7d=$13.7M, top-8-by-volume all
+  filled, coverage 35%→53%.**
+- **Tail froze in steady state** (only top-50 refreshed each tick): added per-pool
+  volume_7d_at timestamp + rotation — uncovered-first by volume, then covered by oldest fetch,
+  so all ~260 pools refresh on a ~5h cycle all day, never freezing (97b120f).
+**Hard limiter = GT free rate limit (~50 successful OHLCV/tick); a CoinGecko API key lifts it
+to one-tick full + hourly refresh** (backlog follow-up). DefiLlama protocol fallback can't help
+GT DEXes that report null volume there (10KSwap/JediSwap). LESSON: my repeated deploys kept
+restarting the service mid-cycle (~25min/GT cycle), which masked progress — let a cycle finish
+before re-checking.
 
 ## Group-by-chain view — **✅ DONE + DEPLOYED (12-jun-2026, server HEAD 8b5f486)**
 
