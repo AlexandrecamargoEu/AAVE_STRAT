@@ -59,6 +59,21 @@ Fee APY↔Binance spacing (349dc12); DefiLlama-style hover help on DEX column he
 filter was missing on crosschain+loops endpoints (only passive/multihop had it) — both
 now filter server-side (9fa1c28)**.
 
+## Gap-fill round 2 + Vol 7d sources — **✅ DONE + DEPLOYED (12-jun-2026, server HEAD 684295a)**
+
+"Fill in the — results." (1) **Types**: 20 verified entries + suffix heuristic cleared
+type gaps 40→17 projects (2c85048). (2) **Fees**: only protocol-CONSTANT fees added
+(mdex 0.3%); variable-fee DEXes (orca/curve/fluid/ston.fi/dedust) stay "—" honestly —
+GT exposes no per-pool fee. (3) **Vol 7d** — corrected an earlier wrong claim ("GT has
+no 7d, must accumulate"). 7d IS available from two real sources, no accumulation needed:
+(a) **protocol-level** DefiLlama overview/dexs total7d — already powers the grouped-view
+fallback; added an alias map (`protocol_volume_aliases`) for renamed DEXes the fuzzy
+matcher misses (rhea-finance→rhea-dex/ref-finance, $130M 7d; 2796624); (b) **per-pool**
+GT OHLCV/day endpoint summed over 7 daily candles — the biggest GT pools (GT_OHLCV_TOP_N=75
+by liquidity) get 1 call each per tick, throttled+budgeted, fail-open (684295a). rhea
+gap was a name mismatch, not missing data. mim-swap/loopring genuinely absent from
+DefiLlama DEX-volume → stay "—".
+
 ## Deposit capacity @ −1pp APY — **spec'd + planned, PARKED behind DEX radar (Paul's call)**
 
 Paul's metric ("how much can we deposit with APY only moving 1%"). Spec
