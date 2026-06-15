@@ -41,9 +41,14 @@ GT_TIME_BUDGET_S = 900  # wall-clock cap for the whole GT crawl — a sustained 
                         # storm (65s per page) must delay, not devour, the tick;
                         # partial rows collected before the deadline are still written
 GT_OHLCV_TOP_N = 150    # GT pools API has no 7d window; per tick enrich up to N pools
-                        # from OHLCV/day (1 call each, rate-limited like the crawl) —
-                        # uncovered-first then biggest, with last-known-good carry
-                        # forward so coverage converges and never regresses. 0 disables.
+                        # from OHLCV/day (1 call each) — uncovered-first then biggest,
+                        # with last-known-good carry forward so coverage converges and
+                        # never regresses. 0 disables.
+GT_OHLCV_BUDGET_S = 480  # OHLCV phase gets its OWN wall-clock budget, INDEPENDENT of
+                        # the crawl's: the crawl regularly eats all of GT_TIME_BUDGET_S
+                        # (429 backoffs), which used to starve OHLCV entirely (0% 7d
+                        # coverage in prod, 15-jun). OHLCV is fail-open + self-throttled,
+                        # so it's safe to run even after a partial crawl.
 
 
 class PoolsIngestor:
@@ -353,15 +358,19 @@ class PoolsIngestor:
             " WHERE source='gt' AND volume_7d IS NOT NULL")}
         if prev7:
             rows = [r[:8] + (r[8] if r[8] is not None else prev7.get(r[0]),) + r[9:] for r in rows]
-        if GT_OHLCV_TOP_N and not deadline_hit:
-            # uncovered (no 7d yet) first, then by liquidity desc
+        if GT_OHLCV_TOP_N:
+            # uncovered (no 7d yet) first, then by liquidity desc. INDEPENDENT budget:
+            # the crawl often exhausts GT_TIME_BUDGET_S, so gating OHLCV on the crawl
+            # deadline starved it (prod 0% coverage). OHLCV is cheaper (no 429 backoff)
+            # and fail-open, so it runs regardless on its own clock.
             order = sorted(rows, key=lambda r: (r[8] is not None, -(r[6] or 0.0)))
             enriched = {}
+            t_oh = time.monotonic()
             async with gt:
                 for r in order[:GT_OHLCV_TOP_N]:
-                    if time.monotonic() - t0 > GT_TIME_BUDGET_S:
-                        log.warning("[GT] time budget hit during OHLCV — %d pools enriched",
-                                    len(enriched))
+                    if time.monotonic() - t_oh > GT_OHLCV_BUDGET_S:
+                        log.warning("[GT] OHLCV budget (%ss) hit — %d pools enriched",
+                                    GT_OHLCV_BUDGET_S, len(enriched))
                         break
                     _, net_id, addr = r[0].split(":", 2)
                     try:

@@ -753,6 +753,22 @@ async def test_gt_ohlcv_carries_forward_and_converges(db, tmp_path, monkeypatch)
     assert ("solana", "SML") not in gt.ohlcv_calls  # its slot went to the uncovered BIG
 
 
+async def test_gt_ohlcv_runs_on_its_own_budget(db, tmp_path, monkeypatch):
+    """OHLCV has an INDEPENDENT budget — a crawl that exhausts GT_TIME_BUDGET_S must
+    not starve it (prod 15-jun: crawl ate 900s every tick -> 0% 7d). Budget 0 here
+    proves the OHLCV guard is its OWN clock, not the crawl deadline."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_BUDGET_S", 0, raising=False)
+    pages = {"solana": [[_gt_raw("meteora", "BIG / SOL", "9000000", "5000000", "BIG")]]}
+    gt = StubGT(pages, ohlcv={"BIG": _ohlcv(1, 2, 3)})
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    await ing.run_once(ts=3)
+    row = await db.fetch_one("SELECT volume_7d FROM dex_pools_snapshot WHERE pool_id='gt:solana:BIG'")
+    assert row == (None,)                            # budget 0 -> no OHLCV calls
+    assert gt.ohlcv_calls == []
+
+
 async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, monkeypatch):
     """overview/dexs protocol volumes resolved to OUR project slugs, cached per tick."""
     import json as _json
