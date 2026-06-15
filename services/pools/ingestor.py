@@ -44,11 +44,14 @@ GT_OHLCV_TOP_N = 150    # GT pools API has no 7d window; per tick enrich up to N
                         # from OHLCV/day (1 call each) — uncovered-first then biggest,
                         # with last-known-good carry forward so coverage converges and
                         # never regresses. 0 disables.
-GT_OHLCV_BUDGET_S = 480  # OHLCV phase gets its OWN wall-clock budget, INDEPENDENT of
+GT_OHLCV_BUDGET_S = 600  # OHLCV phase gets its OWN wall-clock budget, INDEPENDENT of
                         # the crawl's: the crawl regularly eats all of GT_TIME_BUDGET_S
                         # (429 backoffs), which used to starve OHLCV entirely (0% 7d
                         # coverage in prod, 15-jun). OHLCV is fail-open + self-throttled,
                         # so it's safe to run even after a partial crawl.
+GT_OHLCV_BACKOFF_S = 20  # on an OHLCV 429, nap this long (vs the normal throttle) so the
+                        # depleted per-minute quota recovers — 429s cluster once the
+                        # crawl drains the window; tests pin 0.
 
 
 class PoolsIngestor:
@@ -373,15 +376,21 @@ class PoolsIngestor:
                                     GT_OHLCV_BUDGET_S, len(enriched))
                         break
                     _, net_id, addr = r[0].split(":", 2)
+                    nap = sleep_s
                     try:
                         candles = await gt.fetch_pool_ohlcv_day(net_id, addr, limit=7)
                         v7 = sum_recent_volume(candles, days=7)
                         if v7 is not None:
                             enriched[r[0]] = v7
+                    except RateLimited:
+                        # the crawl depletes GT's per-minute quota, so OHLCV 429s come
+                        # in clusters; a recovery nap lets the window clear instead of
+                        # burning the rest of the budget on guaranteed-fail calls
+                        nap = GT_OHLCV_BACKOFF_S
                     except Exception as e:
                         log.warning("[GT] OHLCV %s failed (%s) — keeping prior 7d", r[0], e)
-                    if sleep_s:
-                        await asyncio.sleep(sleep_s)
+                    if nap:
+                        await asyncio.sleep(nap)
             if enriched:
                 rows = [r[:8] + (enriched.get(r[0], r[8]),) + r[9:] for r in rows]
         await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='gt'")

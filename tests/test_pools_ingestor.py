@@ -596,6 +596,7 @@ def _gt_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "pc.json"), raising=False)
     monkeypatch.setattr("services.pools.ingestor.GT_SLEEP_S", 0, raising=False)
     monkeypatch.setattr("services.pools.ingestor.GT_BACKOFF_S", 0, raising=False)
+    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_BACKOFF_S", 0, raising=False)
 
 
 async def test_gt_step_filters_dedups_and_writes(db, tmp_path, monkeypatch):
