@@ -15,6 +15,7 @@ import logging
 import os
 import time
 
+from config.config import settings
 from db.sqlite_client import SqliteClient
 from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
 
@@ -38,7 +39,7 @@ async def main():
     log.info("GT pools: %d total, %d need seeding", len(pools), len(todo))
 
     seeded = 0
-    async with GeckoTerminalClient() as gt:
+    async with GeckoTerminalClient(api_key=settings.CG_API_KEY) as gt:
         for pid in todo:
             try:
                 _, net, addr = pid.split(":", 2)

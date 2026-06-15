@@ -286,7 +286,7 @@ class PoolsIngestor:
         rows = []
         t0 = time.monotonic()
         deadline_hit = False
-        gt = self._gt or GeckoTerminalClient()
+        gt = self._gt or GeckoTerminalClient(api_key=settings.CG_API_KEY)
         async with gt:
             for net_id, chain in cfg["networks"].items():
                 if deadline_hit:
@@ -368,7 +368,7 @@ class PoolsIngestor:
         Per tick: (1) record today's 24h for every pool; (2) seed never-seen pools
         from OHLCV (rate-limited, highest-volume first so the top of the user's list
         fills first); (3) volume_7d = SUM(last 7 days); (4) prune older days."""
-        gt = self._gt or GeckoTerminalClient()
+        gt = self._gt or GeckoTerminalClient(api_key=settings.CG_API_KEY)
         cfg = load_gt_source()
         sleep_s = GT_SLEEP_S if GT_SLEEP_S is not None else cfg["throttle_s"]
         today = ts // 86400

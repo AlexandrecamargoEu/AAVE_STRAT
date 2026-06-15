@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     API_HOST: str = "127.0.0.1"
     API_PORT: int = 8000
     MIN_TVL_USD: float = 10_000              # env: CODEE_MIN_TVL_USD (dust floor / slider min)
+    CG_API_KEY: str = ""                     # env: CODEE_CG_API_KEY — CoinGecko Demo key; when
+                                             # set, OHLCV/seed routes through api.coingecko.com
+                                             # (separate rate limit from the anon crawl)
     PRINCIPAL_DEFAULT: float = 250_000
     HOLD_HOURS_DEFAULT: int = 168
     STALENESS_BANNER_HOURS: int = 3

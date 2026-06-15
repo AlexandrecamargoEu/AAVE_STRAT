@@ -36,6 +36,21 @@ def test_parse_missing_volume_is_none_not_zero():
     assert parse_gt_pool(raw, "x", "X")["volume_1d"] is None
 
 
+def test_ohlcv_routes_through_coingecko_when_keyed():
+    """With a CoinGecko Demo key, OHLCV goes to api.coingecko.com (separate rate
+    limit from the anon crawl) with the auth header; without a key it stays on the
+    anonymous GeckoTerminal endpoint. The crawl is unaffected either way."""
+    from sources.geckoterminal.client import GeckoTerminalClient
+    keyed = GeckoTerminalClient(api_key="CG-test")
+    url, headers = keyed._ohlcv_request("solana", "POOLX")
+    assert url == "https://api.coingecko.com/api/v3/onchain/networks/solana/pools/POOLX/ohlcv/day"
+    assert headers["x-cg-demo-api-key"] == "CG-test"
+    anon = GeckoTerminalClient()
+    url, headers = anon._ohlcv_request("solana", "POOLX")
+    assert url == "https://api.geckoterminal.com/api/v2/networks/solana/pools/POOLX/ohlcv/day"
+    assert "x-cg-demo-api-key" not in headers
+
+
 def test_sum_recent_volume_from_ohlcv():
     """GT pools API has no 7d window; OHLCV /day candles summed give a real per-pool
     7d (Paul 12-jun). Candle = [ts, o, h, l, c, volume]; sum the volume column."""
