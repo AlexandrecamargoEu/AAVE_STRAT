@@ -93,3 +93,15 @@ CREATE TABLE IF NOT EXISTS dex_pools_snapshot (
   source     TEXT NOT NULL DEFAULT 'llama',
   updated_at INTEGER NOT NULL
 );
+
+-- Per-pool daily volume history for GT pools (the GeckoTerminal pools API has no
+-- 7d window — CoinGecko docs confirm NO endpoint exposes a per-pool weekly volume;
+-- only OHLCV does). We seed 7 daily candles once via OHLCV, then accumulate today's
+-- 24h volume each tick from the crawl we already do (zero extra API). The displayed
+-- 7d = SUM of the last 7 days. day = floor(updated_at / 86400) (UTC day index).
+CREATE TABLE IF NOT EXISTS dex_pool_volume_daily (
+  pool_id    TEXT NOT NULL,
+  day        INTEGER NOT NULL,
+  volume_usd REAL NOT NULL,
+  PRIMARY KEY (pool_id, day)
+);

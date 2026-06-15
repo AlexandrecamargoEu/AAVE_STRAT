@@ -702,102 +702,79 @@ async def test_gt_same_pool_on_two_pages_dedupes_before_insert(db, tmp_path, mon
     assert rows == [("gt:solana:OTHER", 50000.0), ("gt:solana:SAMEPOOL", 500000.0)]  # first kept
 
 
-async def test_gt_ohlcv_enriches_by_volume_not_tvl(db, tmp_path, monkeypatch):
-    """GT 7d enrichment is ordered by VOLUME (matching the table's sort), NOT TVL —
-    a high-volume/low-TVL pool (magma: $1.7M/day on $1.8M TVL) must fill before a
-    parked high-TVL/low-volume pool, else the pools at the top of the user's list
-    never fill (Paul, 15-jun). _gt_raw args are (dex,name,reserve/TVL,vol,addr)."""
+def _day_candles(*day_vols):
+    """OHLCV daily candles [ts,o,h,l,c,volume] at real UTC-day boundaries, newest
+    first. day_vols = [(day_index, volume), ...]."""
+    return [[d * 86400, 1, 1, 1, 1, float(v)] for d, v in day_vols]
+
+
+async def test_gt_7d_seeds_then_accumulates_free(db, tmp_path, monkeypatch):
+    """The GT pools API has no 7d, so we seed a pool's daily history once via OHLCV
+    then ACCUMULATE the crawl's 24h each tick (zero extra API). 7d = sum of the last
+    7 days; only shown once all 7 days exist. Second tick must NOT call OHLCV again."""
     _gt_settings(monkeypatch, tmp_path)
-    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 2, raising=False)
-    pages = {"solana": [[
-        _gt_raw("meteora", "HV / SOL", "1000000", "9000000", "HV"),   # low TVL, HIGH vol -> enrich 1st
-        _gt_raw("meteora", "MV / SOL", "2000000", "5000000", "MV"),   # mid vol -> enrich (will fail)
-        _gt_raw("meteora", "HT / SOL", "9000000", "1000000", "HT"),   # HIGH TVL, low vol -> NOT reached
-    ]]}
-    gt = StubGT(pages,
-                ohlcv={"HV": _ohlcv(100, 200, 300, 400, 500, 600, 700, 800),  # sum first 7 = 2800
-                       "MV": _ohlcv(10, 20, 30)},
-                ohlcv_raise={"MV"})                                     # OHLCV down for MV
+    DAY = 86400
+    # ---- tick 1 (today = day 10): new pool P, h24=1000; OHLCV seeds days 4..10.
+    # crawl h24 for P is 1000 (the _gt_raw vol arg); the seed's day-10 candle is IGNORED
+    pages1 = {"solana": [[_gt_raw("meteora", "P / SOL", "2000000", "1000", "P")]]}
+    gt = StubGT(pages1, ohlcv={"P": _day_candles((10, 10), (9, 9), (8, 8), (7, 7), (6, 6), (5, 5), (4, 4))})
     ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
                         StubMerkl([]), gas=StubGas(), gt=gt)
-    await ing.run_once(ts=42)
-    rows = dict(await db.fetch_all(
-        "SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='gt'"))
-    assert rows["gt:solana:HV"] == 2800.0           # highest volume -> enriched first
-    assert rows["gt:solana:MV"] is None             # OHLCV error -> fail-open None
-    assert rows["gt:solana:HT"] is None             # highest TVL but lowest vol -> NOT reached
-    assert ("solana", "HT") not in gt.ohlcv_calls   # proves VOLUME order, not TVL
+    await ing.run_once(ts=10 * DAY)
+    row = await db.fetch_one("SELECT volume_7d FROM dex_pools_snapshot WHERE pool_id='gt:solana:P'")
+    # days 4..10 = 4+5+6+7+8+9 + today's live h24 1000 (day-10 candle ignored) = 1039
+    assert row == (1039.0,)
+    assert ("solana", "P") in gt.ohlcv_calls          # seeded once
+
+    # ---- tick 2 (today = day 11): h24=2000; already has 7 days -> NO OHLCV ----
+    gt2 = StubGT({"solana": [[_gt_raw("meteora", "P / SOL", "2000000", "2000", "P")]]},
+                 ohlcv={"P": _day_candles((11, 999))})   # used only if (wrongly) re-seeded
+    ing2 = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                         StubMerkl([]), gas=StubGas(), gt=gt2)
+    await ing2.run_once(ts=11 * DAY)
+    row = await db.fetch_one("SELECT volume_7d FROM dex_pools_snapshot WHERE pool_id='gt:solana:P'")
+    # window day>4 = days 5..11: 5+6+7+8+9 + day10=1000 + day11 live h24 2000 = 3035
+    assert row == (3035.0,)
+    assert gt2.ohlcv_calls == []                       # accumulation is free — no re-seed
+
+
+async def test_gt_7d_partial_history_not_shown(db, tmp_path, monkeypatch):
+    """A pool recorded but not yet seeded (only today's day) must NOT show a 1-day
+    sum as a '7d' — volume_7d stays None until all 7 days are present."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_BUDGET_S", 0, raising=False)  # no seeding
+    pages = {"solana": [[_gt_raw("meteora", "P / SOL", "2000000", "1000", "P")]]}
+    gt = StubGT(pages, ohlcv={"P": _day_candles((1, 1))})
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    await ing.run_once(ts=10 * 86400)
+    row = await db.fetch_one("SELECT volume_7d FROM dex_pools_snapshot WHERE pool_id='gt:solana:P'")
+    assert row == (None,)                              # 1 day of history -> not a 7d
+    assert gt.ohlcv_calls == []                        # budget 0 -> no seed attempted
+    hist = await db.fetch_one("SELECT volume_usd FROM dex_pool_volume_daily WHERE pool_id='gt:solana:P'")
+    assert hist == (1000.0,)                            # today's 24h WAS recorded for later
+
+
+async def test_gt_7d_seeds_highest_volume_first(db, tmp_path, monkeypatch):
+    """Seeding is budget-bounded and ordered by VOLUME desc — the top of the user's
+    volume-sorted list (e.g. magma) gets its history before low-volume pools."""
+    _gt_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 1, raising=False)
+    pages = {"solana": [[
+        _gt_raw("meteora", "HV / SOL", "1000000", "9000000", "HV"),   # high vol -> seeded
+        _gt_raw("meteora", "LV / SOL", "9000000", "1000000", "LV"),   # low vol -> not this tick
+    ]]}
+    full = _day_candles((10, 10), (9, 9), (8, 8), (7, 7), (6, 6), (5, 5), (4, 4))
+    gt = StubGT(pages, ohlcv={"HV": full, "LV": full})
+    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
+                        StubMerkl([]), gas=StubGas(), gt=gt)
+    await ing.run_once(ts=10 * 86400)
     assert ("solana", "HV") in gt.ohlcv_calls
-
-
-async def test_gt_ohlcv_carries_forward_and_converges(db, tmp_path, monkeypatch):
-    """7d is bounded per tick, so a pool keeps its last-known 7d across ticks
-    (carry-forward) and uncovered pools are fetched first — coverage converges
-    instead of leaving the same pools blank every tick (Paul: some GT still empty)."""
-    _gt_settings(monkeypatch, tmp_path)
-    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 1, raising=False)
-    await db.execute(
-        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
-        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
-        " VALUES ('gt:solana:SML','Solana','meteora','SML-SOL','AMM',NULL,1e6,1e5,777.0,NULL,'none','gt',1)")
-    pages = {"solana": [[
-        _gt_raw("meteora", "BIG / SOL", "9000000", "5000000", "BIG"),    # new, uncovered
-        _gt_raw("meteora", "SML / SOL", "1000000", "100000", "SML"),     # already has 7d
-    ]]}
-    gt = StubGT(pages, ohlcv={"BIG": _ohlcv(50, 60, 70)})                # sum = 180
-    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
-                        StubMerkl([]), gas=StubGas(), gt=gt)
-    await ing.run_once(ts=2)
+    assert ("solana", "LV") not in gt.ohlcv_calls      # budget 1 -> only the higher-volume pool
     rows = dict(await db.fetch_all(
         "SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='gt'"))
-    assert rows["gt:solana:BIG"] == 180.0           # uncovered fetched first (TOP_N=1)
-    assert rows["gt:solana:SML"] == 777.0           # carried forward, NOT re-fetched
-    assert ("solana", "SML") not in gt.ohlcv_calls  # its slot went to the uncovered BIG
-
-
-async def test_gt_ohlcv_refreshes_oldest_first_for_freshness(db, tmp_path, monkeypatch):
-    """Once all pools are covered, the budget rotates by OLDEST fetch (volume_7d_at)
-    so every pool's 7d stays current through the day instead of the tail freezing
-    (Paul 15-jun: 'how does it keep updating as the day goes on'). Both pools below
-    are already covered; only the stalest is re-fetched this tick."""
-    _gt_settings(monkeypatch, tmp_path)
-    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_TOP_N", 1, raising=False)
-    await db.executemany(
-        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
-        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source,"
-        " updated_at, volume_7d_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [("gt:solana:OLD", "Solana", "meteora", "OLD-SOL", "AMM", None, 1e6, 5e5, 111.0, None, "none", "gt", 1, 100),
-         ("gt:solana:NEW", "Solana", "meteora", "NEW-SOL", "AMM", None, 9e6, 9e5, 222.0, None, "none", "gt", 1, 900)])
-    pages = {"solana": [[
-        _gt_raw("meteora", "OLD / SOL", "1000000", "500000", "OLD"),   # stale -> refresh
-        _gt_raw("meteora", "NEW / SOL", "9000000", "900000", "NEW"),   # fresh -> skip this tick
-    ]]}
-    gt = StubGT(pages, ohlcv={"OLD": _ohlcv(7, 8, 9), "NEW": _ohlcv(1, 2, 3)})  # OLD sum=24
-    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
-                        StubMerkl([]), gas=StubGas(), gt=gt)
-    await ing.run_once(ts=1000)
-    rows = {r[0]: (r[1], r[2]) for r in await db.fetch_all(
-        "SELECT pool_id, volume_7d, volume_7d_at FROM dex_pools_snapshot WHERE source='gt'")}
-    assert rows["gt:solana:OLD"] == (24.0, 1000)    # stalest refreshed, timestamp bumped
-    assert rows["gt:solana:NEW"] == (222.0, 900)    # fresher one carried forward untouched
-    assert ("solana", "NEW") not in gt.ohlcv_calls  # higher volume but fresher -> not refetched
-    assert ("solana", "OLD") in gt.ohlcv_calls
-
-
-async def test_gt_ohlcv_runs_on_its_own_budget(db, tmp_path, monkeypatch):
-    """OHLCV has an INDEPENDENT budget — a crawl that exhausts GT_TIME_BUDGET_S must
-    not starve it (prod 15-jun: crawl ate 900s every tick -> 0% 7d). Budget 0 here
-    proves the OHLCV guard is its OWN clock, not the crawl deadline."""
-    _gt_settings(monkeypatch, tmp_path)
-    monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_BUDGET_S", 0, raising=False)
-    pages = {"solana": [[_gt_raw("meteora", "BIG / SOL", "9000000", "5000000", "BIG")]]}
-    gt = StubGT(pages, ohlcv={"BIG": _ohlcv(1, 2, 3)})
-    ing = PoolsIngestor(db, StubDefiLlamaCats([], [], {"x": "Lending"}),
-                        StubMerkl([]), gas=StubGas(), gt=gt)
-    await ing.run_once(ts=3)
-    row = await db.fetch_one("SELECT volume_7d FROM dex_pools_snapshot WHERE pool_id='gt:solana:BIG'")
-    assert row == (None,)                            # budget 0 -> no OHLCV calls
-    assert gt.ohlcv_calls == []
+    assert rows["gt:solana:HV"] is not None            # seeded -> full 7d
+    assert rows["gt:solana:LV"] is None                # awaiting its seed turn
 
 
 async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, monkeypatch):

@@ -28,7 +28,7 @@ from services.pools.validators import classify_pool
 from services.rewards.lav import is_token_known
 from services.dex.classify import classify_pool_type, parse_fee_pct, cex_match, family_covered, resolve_protocol_volumes
 from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
-from sources.geckoterminal.parse import parse_gt_pool, sum_recent_volume
+from sources.geckoterminal.parse import parse_gt_pool
 from services.pools.snapshot import apply_snapshot
 from services.pools.aggregator import compute_aggregates
 
@@ -337,7 +337,7 @@ class PoolsIngestor:
                                                         dexcfg["type_by_project"], dexcfg["meta_markers"]),
                                      p["fee_pct"], p["tvl_usd"], p["volume_1d"], None, None,
                                      cex_match(p["symbol"], coins, dexcfg["wrapper_map"]),
-                                     "gt", ts, None))   # ...None = volume_7d_at (set on OHLCV fetch)
+                                     "gt", ts))
                     if page_max_vol < cfg["vol_stop_usd"]:
                         break
                     if sleep_s:
@@ -349,62 +349,75 @@ class PoolsIngestor:
         # pages while we crawl (3.5-65s gaps), so the same pool can appear on two
         # consecutive pages -> PK violation (seen live 12-jun). Keep first occurrence.
         rows = list({r[0]: r for r in reversed(rows)}.values())
-        # Per-pool 7d: the GT pools API stops at 24h, so we sum OHLCV/day candles
-        # (Paul 12-jun). CARRY-FORWARD with a per-pool fetch timestamp (volume_7d_at)
-        # keeps every pool's 7d and remembers WHEN it was fetched. Each tick OHLCVs up
-        # to GT_OHLCV_TOP_N pools chosen as: UNCOVERED first (by volume, so the top of
-        # the user's volume-sorted list fills first — magma), then COVERED by oldest
-        # fetch (rotation, so all ~260 pools refresh on a ~5h cycle through the day
-        # instead of the tail freezing). Fail-open per pool; OHLCV runs on its own
-        # budget (the crawl routinely exhausts GT_TIME_BUDGET_S — gating on its
-        # deadline gave 0% coverage in prod, 15-jun).
-        prev7 = {pid: (v, at) for pid, v, at in await self.db.fetch_all(
-            "SELECT pool_id, volume_7d, volume_7d_at FROM dex_pools_snapshot"
-            " WHERE source='gt' AND volume_7d IS NOT NULL")}
-        if prev7:
-            def _carry(r):
-                if r[8] is None and r[0] in prev7:
-                    v, at = prev7[r[0]]
-                    return r[:8] + (v,) + r[9:13] + (at,)
-                return r
-            rows = [_carry(r) for r in rows]
-        if GT_OHLCV_TOP_N:
-            # uncovered (7d None) first by volume desc; covered by oldest fetch asc
-            order = sorted(rows, key=lambda r: (
-                r[8] is not None,
-                (r[13] or 0) if r[8] is not None else -(r[7] or 0.0)))
-            enriched = {}
-            t_oh = time.monotonic()
+        # Per-pool 7d for GT pools: the GeckoTerminal/CoinGecko API exposes NO weekly
+        # volume per pool (confirmed against the full onchain doc 15-jun — every pool
+        # endpoint caps at h24; only OHLCV gives multi-day). So we ACCUMULATE: keep a
+        # daily-volume history table and show 7d = SUM of the last 7 days.
+        rows = await self._accumulate_gt_7d(rows, ts)
+        await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='gt'")
+        await self.db.executemany(
+            "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+            " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+    async def _accumulate_gt_7d(self, rows: list, ts: int) -> list:
+        """Maintain per-pool daily volume history and set each GT row's volume_7d to
+        the sum of its last 7 days. Steady state is FREE (reuses the crawl's 24h
+        volume); OHLCV is used ONLY to seed a pool's history once (it has no 7d field).
+
+        Per tick: (1) record today's 24h for every pool; (2) seed never-seen pools
+        from OHLCV (rate-limited, highest-volume first so the top of the user's list
+        fills first); (3) volume_7d = SUM(last 7 days); (4) prune older days."""
+        gt = self._gt or GeckoTerminalClient()
+        cfg = load_gt_source()
+        sleep_s = GT_SLEEP_S if GT_SLEEP_S is not None else cfg["throttle_s"]
+        today = ts // 86400
+        # (1) today's 24h volume for every crawled pool — free, from the crawl
+        await self.db.executemany(
+            "INSERT INTO dex_pool_volume_daily (pool_id, day, volume_usd) VALUES (?,?,?)"
+            " ON CONFLICT(pool_id, day) DO UPDATE SET volume_usd=excluded.volume_usd",
+            [(r[0], today, r[7]) for r in rows if r[7] is not None])
+        # (2) seed pools we've never recorded before (only 'today' so far) from OHLCV
+        have = {pid: n for pid, n in await self.db.fetch_all(
+            "SELECT pool_id, COUNT(*) FROM dex_pool_volume_daily GROUP BY pool_id")}
+        to_seed = sorted([r for r in rows if have.get(r[0], 0) <= 1],
+                         key=lambda r: -(r[7] or 0.0))   # highest volume first
+        if GT_OHLCV_TOP_N and to_seed:
+            seeded, t_oh = [], time.monotonic()
             async with gt:
-                for r in order[:GT_OHLCV_TOP_N]:
+                for r in to_seed[:GT_OHLCV_TOP_N]:
                     if time.monotonic() - t_oh > GT_OHLCV_BUDGET_S:
-                        log.warning("[GT] OHLCV budget (%ss) hit — %d pools enriched",
-                                    GT_OHLCV_BUDGET_S, len(enriched))
+                        log.warning("[GT] OHLCV seed budget (%ss) hit — %d pools seeded",
+                                    GT_OHLCV_BUDGET_S, len({s[0] for s in seeded}))
                         break
                     _, net_id, addr = r[0].split(":", 2)
                     nap = sleep_s
                     try:
-                        candles = await gt.fetch_pool_ohlcv_day(net_id, addr, limit=7)
-                        v7 = sum_recent_volume(candles, days=7)
-                        if v7 is not None:
-                            enriched[r[0]] = v7
+                        for cdl in await gt.fetch_pool_ohlcv_day(net_id, addr, limit=7):
+                            try:
+                                seeded.append((r[0], int(cdl[0]) // 86400, float(cdl[5])))
+                            except (TypeError, ValueError, IndexError):
+                                pass
                     except RateLimited:
-                        # the crawl depletes GT's per-minute quota, so OHLCV 429s come
-                        # in clusters; a recovery nap lets the window clear instead of
-                        # burning the rest of the budget on guaranteed-fail calls
-                        nap = GT_OHLCV_BACKOFF_S
+                        nap = GT_OHLCV_BACKOFF_S   # 429s cluster once the crawl drains the quota
                     except Exception as e:
-                        log.warning("[GT] OHLCV %s failed (%s) — keeping prior 7d", r[0], e)
+                        log.warning("[GT] OHLCV seed %s failed (%s)", r[0], e)
                     if nap:
                         await asyncio.sleep(nap)
-            if enriched:
-                rows = [(r[:8] + (enriched[r[0]],) + r[9:13] + (ts,)) if r[0] in enriched
-                        else r for r in rows]
-        await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='gt'")
-        await self.db.executemany(
-            "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
-            " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source,"
-            " updated_at, volume_7d_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+            if seeded:
+                # OR IGNORE: keep today's live h24, only fill the missing prior days
+                await self.db.executemany(
+                    "INSERT OR IGNORE INTO dex_pool_volume_daily (pool_id, day, volume_usd)"
+                    " VALUES (?,?,?)", seeded)
+        # (3) 7d = sum of the last 7 days, but ONLY once all 7 are present — a pool
+        # with just today recorded would otherwise show a 1-day sum as a "7d".
+        agg = {pid: (s, c) for pid, s, c in await self.db.fetch_all(
+            "SELECT pool_id, SUM(volume_usd), COUNT(*) FROM dex_pool_volume_daily"
+            " WHERE day > ? GROUP BY pool_id", (today - 7,))}
+        # (4) prune history older than the 7-day window
+        await self.db.execute("DELETE FROM dex_pool_volume_daily WHERE day <= ?", (today - 7,))
+        return [r[:8] + ((agg[r[0]][0] if r[0] in agg and agg[r[0]][1] >= 7 else None),)
+                + r[9:] for r in rows]
 
     async def _refresh_dex_snapshot(self, supply: list[dict], categories: dict, ts: int) -> None:
         """DEX pair pools (category Dexes, 'A-B' symbol, TVL >= $10k) classified by
