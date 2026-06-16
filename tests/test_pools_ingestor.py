@@ -710,8 +710,8 @@ def _day_candles(*day_vols):
 
 async def test_gt_7d_seeds_then_accumulates_free(db, tmp_path, monkeypatch):
     """The GT pools API has no 7d, so we seed a pool's daily history once via OHLCV
-    then ACCUMULATE the crawl's 24h each tick (zero extra API). 7d = sum of the last
-    7 days; only shown once all 7 days exist. Second tick must NOT call OHLCV again."""
+    then ACCUMULATE the crawl's 24h each tick (zero extra API). 7d = sum of the days
+    on hand. Second tick must NOT call OHLCV again."""
     _gt_settings(monkeypatch, tmp_path)
     DAY = 86400
     # ---- tick 1 (today = day 10): new pool P, h24=1000; OHLCV seeds days 4..10.
@@ -738,9 +738,10 @@ async def test_gt_7d_seeds_then_accumulates_free(db, tmp_path, monkeypatch):
     assert gt2.ohlcv_calls == []                       # accumulation is free — no re-seed
 
 
-async def test_gt_7d_partial_history_not_shown(db, tmp_path, monkeypatch):
-    """A pool recorded but not yet seeded (only today's day) must NOT show a 1-day
-    sum as a '7d' — volume_7d stays None until all 7 days are present."""
+async def test_gt_7d_partial_history_shown(db, tmp_path, monkeypatch):
+    """A pool recorded but not yet seeded (only today's day) SHOWS its partial sum in
+    volume_7d and accumulates toward the full week over the next ticks — it is no
+    longer left blank until day 7."""
     _gt_settings(monkeypatch, tmp_path)
     monkeypatch.setattr("services.pools.ingestor.GT_OHLCV_BUDGET_S", 0, raising=False)  # no seeding
     pages = {"solana": [[_gt_raw("meteora", "P / SOL", "2000000", "1000", "P")]]}
@@ -749,10 +750,10 @@ async def test_gt_7d_partial_history_not_shown(db, tmp_path, monkeypatch):
                         StubMerkl([]), gas=StubGas(), gt=gt)
     await ing.run_once(ts=10 * 86400)
     row = await db.fetch_one("SELECT volume_7d FROM dex_pools_snapshot WHERE pool_id='gt:solana:P'")
-    assert row == (None,)                              # 1 day of history -> not a 7d
+    assert row == (1000.0,)                            # 1 day of history -> shown as a partial 7d
     assert gt.ohlcv_calls == []                        # budget 0 -> no seed attempted
     hist = await db.fetch_one("SELECT volume_usd FROM dex_pool_volume_daily WHERE pool_id='gt:solana:P'")
-    assert hist == (1000.0,)                            # today's 24h WAS recorded for later
+    assert hist == (1000.0,)                            # today's 24h recorded
 
 
 async def test_gt_7d_seeds_highest_volume_first(db, tmp_path, monkeypatch):
@@ -774,7 +775,7 @@ async def test_gt_7d_seeds_highest_volume_first(db, tmp_path, monkeypatch):
     rows = dict(await db.fetch_all(
         "SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='gt'"))
     assert rows["gt:solana:HV"] is not None            # seeded -> full 7d
-    assert rows["gt:solana:LV"] is None                # awaiting its seed turn
+    assert rows["gt:solana:LV"] == 1000000.0           # not seeded yet -> shows its 1-day partial
 
 
 async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, monkeypatch):

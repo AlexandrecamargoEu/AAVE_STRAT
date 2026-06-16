@@ -3,9 +3,13 @@
 The GeckoTerminal pools API has no 7d volume (only OHLCV gives multi-day), so the
 ingestor accumulates a daily-volume table and seeds each pool's prior days from
 OHLCV. That seed normally trickles ~50 pools/hour (per-tick budget + rate limit).
-This script does the WHOLE seed in one continuous pass so the 7d column is fully
-populated immediately instead of over ~5h. Idempotent (INSERT OR IGNORE) and safe
-to re-run; the hourly ingestor maintains the table afterwards.
+This script seeds in one continuous pass so the 7d column fills immediately
+instead of over ~5h. Idempotent (INSERT OR IGNORE) and safe to re-run; the hourly
+ingestor maintains the table afterwards.
+
+By default it seeds only pools with TVL >= MIN_TVL_USD ($100k) — the dashboard's
+liquidity filter — so we don't spend the rate-limit budget on the long tail the
+user can't see. Set CODEE_GT_BACKFILL_MIN_TVL=0 to seed every GT pool.
 
 Throttle ~3.5s + 20s backoff on 429 (GT free tier). Run:
   python -m scripts.backfill_gt_7d
@@ -21,6 +25,7 @@ from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
 
 THROTTLE_S = float(os.environ.get("CODEE_GT_BACKFILL_THROTTLE", "3.5"))
 BACKOFF_S = float(os.environ.get("CODEE_GT_BACKFILL_BACKOFF", "20"))
+MIN_TVL_USD = float(os.environ.get("CODEE_GT_BACKFILL_MIN_TVL", "100000"))
 
 
 async def main():
@@ -33,10 +38,12 @@ async def main():
     have = {pid: n for pid, n in await db.fetch_all(
         "SELECT pool_id, COUNT(*) FROM dex_pool_volume_daily GROUP BY pool_id")}
     pools = await db.fetch_all(
-        "SELECT pool_id, volume_1d FROM dex_pools_snapshot WHERE source='gt'"
-        " ORDER BY volume_1d DESC NULLS LAST")
+        "SELECT pool_id, volume_1d FROM dex_pools_snapshot"
+        " WHERE source='gt' AND tvl_usd >= ?"
+        " ORDER BY volume_1d DESC NULLS LAST", (MIN_TVL_USD,))
     todo = [pid for pid, _ in pools if have.get(pid, 0) < 7]
-    log.info("GT pools: %d total, %d need seeding", len(pools), len(todo))
+    log.info("GT pools (TVL >= $%.0f): %d match, %d need seeding",
+             MIN_TVL_USD, len(pools), len(todo))
 
     seeded = 0
     async with GeckoTerminalClient(api_key=settings.CG_API_KEY) as gt:

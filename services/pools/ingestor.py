@@ -409,15 +409,16 @@ class PoolsIngestor:
                 await self.db.executemany(
                     "INSERT OR IGNORE INTO dex_pool_volume_daily (pool_id, day, volume_usd)"
                     " VALUES (?,?,?)", seeded)
-        # (3) 7d = sum of the last 7 days, but ONLY once all 7 are present — a pool
-        # with just today recorded would otherwise show a 1-day sum as a "7d".
-        agg = {pid: (s, c) for pid, s, c in await self.db.fetch_all(
-            "SELECT pool_id, SUM(volume_usd), COUNT(*) FROM dex_pool_volume_daily"
+        # (3) 7d = sum of whatever daily history we have so far (1–7 days), shown as
+        # it accumulates: a just-seen pool starts at its 1-day volume and grows each
+        # tick until the full week is present (most pools are seeded straight to 7
+        # days by the OHLCV step above; the rest fill in over the following ticks).
+        agg = {pid: s for pid, s in await self.db.fetch_all(
+            "SELECT pool_id, SUM(volume_usd) FROM dex_pool_volume_daily"
             " WHERE day > ? GROUP BY pool_id", (today - 7,))}
         # (4) prune history older than the 7-day window
         await self.db.execute("DELETE FROM dex_pool_volume_daily WHERE day <= ?", (today - 7,))
-        return [r[:8] + ((agg[r[0]][0] if r[0] in agg and agg[r[0]][1] >= 7 else None),)
-                + r[9:] for r in rows]
+        return [r[:8] + (agg.get(r[0]),) + r[9:] for r in rows]
 
     async def _refresh_dex_snapshot(self, supply: list[dict], categories: dict, ts: int) -> None:
         """DEX pair pools (category Dexes, 'A-B' symbol, TVL >= $10k) classified by
