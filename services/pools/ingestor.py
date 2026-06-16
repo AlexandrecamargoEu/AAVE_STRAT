@@ -450,12 +450,34 @@ class PoolsIngestor:
                 p.get("volumeUsd1d"), p.get("volumeUsd7d"), p.get("apyBase"),
                 cex_match(sym, coins, cfg["wrapper_map"]), "llama", ts,
             ))
+        rows = await self._accumulate_dex_7d(rows, ts)
         await self.db.execute("DELETE FROM dex_pools_snapshot WHERE source='llama'")
         if rows:
             await self.db.executemany(
                 "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
                 " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+    async def _accumulate_dex_7d(self, rows: list, ts: int) -> list:
+        """DefiLlama dex pools: keep the same daily-volume history as GT and fall back
+        to an accumulated 7d where DefiLlama provides none (e.g. EVERY uniswap-v4 pool
+        — the feed carries volumeUsd1d but no volumeUsd7d). DefiLlama's own 7d wins
+        when present (it's a complete week); otherwise 7d = SUM of the days recorded so
+        far, growing each tick. No OHLCV seed (llama pools have no GT pool-address)."""
+        today = ts // 86400
+        # (1) record today's 24h for every llama dex pool — free, from the feed
+        await self.db.executemany(
+            "INSERT INTO dex_pool_volume_daily (pool_id, day, volume_usd) VALUES (?,?,?)"
+            " ON CONFLICT(pool_id, day) DO UPDATE SET volume_usd=excluded.volume_usd",
+            [(r[0], today, r[7]) for r in rows if r[7] is not None])
+        # (2) accumulated sum of the days on hand — used only where DefiLlama has no 7d
+        agg = {pid: s for pid, s in await self.db.fetch_all(
+            "SELECT pool_id, SUM(volume_usd) FROM dex_pool_volume_daily"
+            " WHERE day > ? GROUP BY pool_id", (today - 7,))}
+        # (3) prune history older than the 7-day window
+        await self.db.execute("DELETE FROM dex_pool_volume_daily WHERE day <= ?", (today - 7,))
+        # (4) DefiLlama's complete 7d (r[8]) wins; else the accumulated partial
+        return [r[:8] + ((r[8] if r[8] is not None else agg.get(r[0])),) + r[9:] for r in rows]
 
     def _filter(self, pools: list[dict]) -> list[dict]:
         """Apply scope filters: TVL, stable symbol, chain not blacklisted (default: nothing blacklisted)."""

@@ -528,6 +528,32 @@ async def test_llama_dex_refresh_is_source_scoped(db, tmp_path, monkeypatch):
     assert ("d1", "llama") in rows                 # llama row written with source
 
 
+async def test_llama_dex_7d_accumulates_when_defillama_has_none(db, tmp_path, monkeypatch):
+    """DefiLlama reports NO volumeUsd7d for some dex pools (e.g. every uniswap-v4).
+    For those we accumulate the daily volume like GT: 7d starts at the 1-day volume
+    and grows each tick. Pools that DO carry DefiLlama's 7d keep it (complete week)."""
+    from config.config import settings
+    monkeypatch.setattr(settings, "BINANCE_WITHDRAW_CACHE", str(tmp_path / "bw.json"), raising=False)
+    monkeypatch.setattr(settings, "GAS_PRICES_CACHE", str(tmp_path / "gp.json"), raising=False)
+    monkeypatch.setattr(settings, "PROTOCOL_CATEGORIES_CACHE", str(tmp_path / "pc.json"), raising=False)
+    cats = {"uniswap-v4": "Dexes", "uniswap-v3": "Dexes"}
+    DAY = 86400
+    mk = lambda v1: StubDefiLlamaCats([
+        _dex_pool("v4a", "Ethereum", "uniswap-v4", "WETH-USDC", vol1=v1, vol7=None),
+        _dex_pool("v3a", "Base", "uniswap-v3", "WBTC-USDC", vol1=50_000, vol7=900_000),
+    ], [], cats)
+    # tick 1 (day 10): v4 has only today -> 7d == today's 1d; v3 keeps DefiLlama's 7d
+    await PoolsIngestor(db, mk(100_000), StubMerkl([]), gas=StubGas()).run_once(ts=10 * DAY)
+    rows = dict(await db.fetch_all("SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='llama'"))
+    assert rows["v4a"] == 100_000.0                # accumulated partial (1 day)
+    assert rows["v3a"] == 900_000.0                # DefiLlama's complete 7d kept
+    # tick 2 (day 11): v4 accumulates -> day10 100k + day11 120k = 220k
+    await PoolsIngestor(db, mk(120_000), StubMerkl([]), gas=StubGas()).run_once(ts=11 * DAY)
+    rows = dict(await db.fetch_all("SELECT pool_id, volume_7d FROM dex_pools_snapshot WHERE source='llama'"))
+    assert rows["v4a"] == 220_000.0                # accumulated across both days
+    assert rows["v3a"] == 900_000.0
+
+
 async def test_migration_adds_source_column_to_existing_db(tmp_path):
     """An existing DB created BEFORE the source column upgrades in place."""
     import aiosqlite
