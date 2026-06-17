@@ -24,8 +24,13 @@ def _word(return_hex: str, index: int) -> int | None:
 
 def decode_fee(fam: dict, return_hex: str | None) -> float | None:
     """Percent fee from an eth_call return, or None if empty/malformed."""
+    # fee_word is only meaningful for tuple returns (e.g. globalState()); for
+    # plain uint returns the fee is always the first (and only) word.
     idx = fam.get("fee_word", 0) if fam.get("ret") == "tuple" else 0
     raw = _word(return_hex, idx)
     if raw is None:
         return None
-    return raw / fam["denom"]
+    d = fam.get("denom")
+    if not d:
+        return None
+    return raw / d

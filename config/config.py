@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     DEX_PROTOCOL_VOLUMES_CACHE: str = str(CONFIG_DIR.parent / "data" / "dex_protocol_volumes.json")
     GAS_PRICES_CACHE: str = str(CONFIG_DIR.parent / "data" / "gas_prices.json")
     GT_POOL_ADDRS_CACHE: str = str(CONFIG_DIR.parent / "data" / "gt_pool_addrs.json")
+    DEX_ONCHAIN_FEES_CACHE: str = str(CONFIG_DIR.parent / "data" / "dex_onchain_fees.json")
 
 
 # Stylized glyphs some protocols use in tickers that must be folded back to ASCII

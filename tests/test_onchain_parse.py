@@ -46,8 +46,8 @@ def test_real_returns_decode_to_expected():
     """
     fx = json.loads(Path("tests/fixtures/onchain_fee_returns.json").read_text())
     abi = load_dex_fee_abi()["families"]
-    # univ3 capture decodes to a standard tier
-    assert decode_fee(abi["univ3"], fx["univ3"]) in (0.01, 0.05, 0.3, 1.0)
+    # univ3 capture is the immutable 0.05% tier on the USDC/WETH pool (raw=500, denom=10000)
+    assert decode_fee(abi["univ3"], fx["univ3"]) == 0.05
     # algebra capture decodes to a plausible live fee (0 < f <= 10%)
     f = decode_fee(abi["algebra"], fx["algebra"])
     assert f is not None and 0 < f <= 10

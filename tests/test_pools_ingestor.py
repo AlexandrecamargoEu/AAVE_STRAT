@@ -804,6 +804,69 @@ async def test_gt_7d_seeds_highest_volume_first(db, tmp_path, monkeypatch):
     assert rows["gt:solana:LV"] == 1000000.0           # not seeded yet -> shows its 1-day partial
 
 
+class StubOnchain:
+    """Minimal OnchainClient stub: async-context-manager, returns a fixed fee dict."""
+    def __init__(self, fee_map):
+        self.fee_map = fee_map   # {pool_id: float}
+    async def __aenter__(self): return self
+    async def __aexit__(self, *a): pass
+    async def fetch_fees(self, rpcs, calls): return dict(self.fee_map)
+
+
+async def test_enrich_dex_fees_carry_forward(db, tmp_path, monkeypatch):
+    """_enrich_dex_fees must carry the last-known on-chain fee forward when
+    the eth_call fails on a subsequent tick (RPC outage / transient failure).
+
+    Scenario:
+      - tick 1: fetch_fees returns {pool_id: 0.01} -> fee_pct written; cache written
+      - tick 2: DELETE+INSERT resets fee_pct to NULL (mimics real snapshot refresh);
+                fetch_fees returns {} (simulated failure) -> carry-forward from cache
+                -> fee_pct must be 0.01, NOT None
+    """
+    import json as _json
+    from config.config import settings
+
+    # Temp paths for both caches
+    addrs_cache = tmp_path / "gt_pool_addrs.json"
+    fees_cache = tmp_path / "dex_onchain_fees.json"
+    monkeypatch.setattr(settings, "GT_POOL_ADDRS_CACHE", str(addrs_cache), raising=False)
+    monkeypatch.setattr(settings, "DEX_ONCHAIN_FEES_CACHE", str(fees_cache), raising=False)
+
+    pool_id = "some-llama-uuid-camelot"
+    chain = "Arbitrum"
+    project = "camelot-v3"
+    symbol = "USDC-WETH"
+    # Address entry: key = "{chain}|{NORMSYM}|{project}", value = [address, ...]
+    addrs_cache.write_text(_json.dumps({
+        f"{chain}|{symbol.upper()}|{project}": ["0xCAMEL0TPOOL000000000000000000000000000001"]
+    }))
+
+    async def _seed_row(fee=None):
+        await db.execute("DELETE FROM dex_pools_snapshot WHERE pool_id=?", (pool_id,))
+        await db.execute(
+            "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+            " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (pool_id, chain, project, symbol, "CL", fee, 500_000, None, None, None, "partial", "llama", 1))
+
+    ing = PoolsIngestor(db, onchain=StubOnchain({pool_id: 0.01}))
+
+    # ---- tick 1: successful read ----
+    await _seed_row(fee=None)
+    await ing._enrich_dex_fees(ts=1000)
+    row = await db.fetch_one("SELECT fee_pct FROM dex_pools_snapshot WHERE pool_id=?", (pool_id,))
+    assert row == (0.01,), f"tick 1: expected fee_pct=0.01, got {row}"
+    saved = _json.loads(fees_cache.read_text())
+    assert saved == {pool_id: 0.01}, "cache must contain the fresh fee after tick 1"
+
+    # ---- tick 2: DELETE+INSERT wipes fee_pct (as the real refresh does); RPC fails ----
+    await _seed_row(fee=None)          # simulate the snapshot DELETE+INSERT
+    ing2 = PoolsIngestor(db, onchain=StubOnchain({}))   # fetch_fees returns {} (RPC failure)
+    await ing2._enrich_dex_fees(ts=2000)
+    row2 = await db.fetch_one("SELECT fee_pct FROM dex_pools_snapshot WHERE pool_id=?", (pool_id,))
+    assert row2 == (0.01,), f"tick 2: carry-forward failed — expected 0.01, got {row2}"
+
+
 async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, monkeypatch):
     """overview/dexs protocol volumes resolved to OUR project slugs, cached per tick."""
     import json as _json

@@ -481,7 +481,10 @@ class PoolsIngestor:
         """Read the CURRENT on-chain fee for contract-readable DEX pools
         (CL/Algebra/Curve per dex_fee_abi) and store it in fee_pct. Address comes
         from the pool_id (GT rows) or the GT-crawl harvest map (llama rows).
-        Fail-open: unresolved/failed pools keep their prior fee."""
+        Fail-open: a failed eth_call carries the last-known on-chain fee forward
+        via a small persistent JSON cache (DEX_ONCHAIN_FEES_CACHE). A pool never
+        seen successfully stays at — (null fee_pct). Only pools that are candidates
+        this tick are kept in the cache; stale pools that dropped out naturally age off."""
         abi = load_dex_fee_abi()
         fam_by_proj = abi["family_by_project"]
         rpcs = load_gas_config()["rpcs"]
@@ -506,12 +509,36 @@ class PoolsIngestor:
         client = self._onchain or OnchainClient()
         async with client:
             fees = await client.fetch_fees(rpcs, calls)
-        for pool_id, fee in fees.items():
+        # Load prior cache — carry forward any fee we got on a previous tick but
+        # failed to read this tick (RPC down / address unresolved).
+        try:
+            prior = json.loads(Path(settings.DEX_ONCHAIN_FEES_CACHE).read_text())
+        except Exception:
+            prior = {}
+        effective: dict = {}
+        for c in calls:
+            pid = c["pool_id"]
+            fee = fees.get(pid)
+            if fee is None:
+                fee = prior.get(pid)    # carry forward last-known-good
+            if fee is not None:
+                effective[pid] = fee
+        for pool_id, fee in effective.items():
             await self.db.execute(
                 "UPDATE dex_pools_snapshot SET fee_pct=? WHERE pool_id=?",
                 (fee, pool_id))
-        log.info("[Ingestor] on-chain fee enrich: %d/%d pools updated",
-                 len(fees), len(calls))
+        # Persist only current-candidate fees (stale pools that left the snapshot
+        # naturally drop; we do NOT merge the full old cache forward).
+        try:
+            cache_path = Path(settings.DEX_ONCHAIN_FEES_CACHE)
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(effective))
+        except Exception:
+            pass
+        fresh = len(fees)
+        carried = len(effective) - fresh
+        log.info("[Ingestor] on-chain fee enrich: %d fresh + %d carried / %d candidates (ts=%d)",
+                 fresh, carried, len(calls), ts)
 
     async def _accumulate_dex_7d(self, rows: list, ts: int) -> list:
         """DefiLlama dex pools: keep the same daily-volume history as GT and fall back
