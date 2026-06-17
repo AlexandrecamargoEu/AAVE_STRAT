@@ -1,4 +1,8 @@
+import json
+from pathlib import Path
+
 from sources.onchain.parse import fee_calldata, decode_fee
+from config.config import load_dex_fee_abi
 
 UNIV3 = {"selector": "0xddca3f43", "ret": "uint", "denom": 10000}
 ALGEBRA = {"selector": "0xe76c01e4", "ret": "tuple", "fee_word": 2, "denom": 10000}
@@ -31,3 +35,19 @@ def test_decode_empty_or_revert_is_none():
     assert decode_fee(UNIV3, None) is None
     # too short for the requested word -> None, never a crash
     assert decode_fee(ALGEBRA, "0x" + _word(1)) is None
+
+
+def test_real_returns_decode_to_expected():
+    """Fixture-backed regression: real eth_call returns must still decode correctly.
+
+    Captured 2026-06-17 via poc_onchain_fee.py:
+      - univ3:   Uniswap V3 USDC/WETH 0.05% tier on Ethereum
+      - algebra: Camelot V3 USDC/WETH on Arbitrum (dynamic, ~0.01%)
+    """
+    fx = json.loads(Path("tests/fixtures/onchain_fee_returns.json").read_text())
+    abi = load_dex_fee_abi()["families"]
+    # univ3 capture decodes to a standard tier
+    assert decode_fee(abi["univ3"], fx["univ3"]) in (0.01, 0.05, 0.3, 1.0)
+    # algebra capture decodes to a plausible live fee (0 < f <= 10%)
+    f = decode_fee(abi["algebra"], fx["algebra"])
+    assert f is not None and 0 < f <= 10
