@@ -1,0 +1,16 @@
+{
+  "families": {
+    "univ3":   { "method": "fee()",         "selector": "0xddca3f43", "ret": "uint",  "denom": 10000 },
+    "algebra": { "method": "globalState()", "selector": "0xe76c01e4", "ret": "tuple", "fee_word": 2, "denom": 10000 },
+    "curve":   { "method": "fee()",         "selector": "0xddca3f43", "ret": "uint",  "denom": 100000000 }
+  },
+  "family_by_project": {
+    "uniswap-v3": "univ3", "uniswap-v4": "univ3", "sushiswap-v3": "univ3",
+    "pancakeswap-amm-v3": "univ3", "alien-base-v3": "univ3",
+    "sparkdex-v3.1": "univ3", "sparkdex-v4": "univ3", "hyperswap-v3": "univ3",
+    "camelot-v3": "algebra", "pharaoh-v3": "algebra", "ramses-hl": "algebra",
+    "shadow-exchange-clmm": "algebra", "blackhole-clmm": "algebra",
+    "curve-dex": "curve"
+  },
+  "dynamic_families": ["algebra"]
+}

@@ -101,6 +101,11 @@ def load_dex_types() -> dict:
 
 
 @lru_cache(maxsize=1)
+def load_dex_fee_abi() -> dict:
+    return _load_json("dex_fee_abi.json")
+
+
+@lru_cache(maxsize=1)
 def load_gt_source() -> dict:
     return _load_json("gt_source.json")
 
