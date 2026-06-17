@@ -197,6 +197,9 @@ def test_dex_default_fees_fixed_fee_forks_only():
     assert f["pancakeswap-amm"] == 0.25
     assert f["quickswap-dex"] == 0.3 and f["pangolin-v2"] == 0.3
     assert f["mdex"] == 0.3                  # classic uni-v2 fork, fixed
+    # newly added single-fee AMM forks (doc-sourced)
+    assert f["raydium-amm"] == 0.25          # Raydium standard AMM — documented 0.25%
+    assert f["sunswap-v2"] == 0.30           # SunSwap V2 = Uniswap V2 fork on TRON — documented 0.30%
     # configurable-per-pool fees verified 12-jun: ston.fi 0-1%, dedust 0.1-1%/0.05%
     for dyn in ("orca-dex", "curve-dex", "camelot-v2", "joe-v2.2", "fluid-dex",
                 "smardex-amm", "ston.fi", "dedust"):
