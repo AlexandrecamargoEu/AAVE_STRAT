@@ -13,7 +13,7 @@ import re
 import time
 from pathlib import Path
 
-from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains, load_gas_config, load_dex_types, load_gt_source
+from config.config import settings, load_chains, load_stable_symbols, load_projects, normalize_symbol, asset_class, load_binance_networks, load_asset_classes, load_aci_chains, load_gas_config, load_dex_types, load_gt_source, load_dex_fee_abi
 from db.sqlite_client import SqliteClient
 from sources.defillama.client import DefiLlamaClient, join_supply_borrow
 from sources.merkl.client import MerklClient
@@ -31,6 +31,8 @@ from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
 from sources.geckoterminal.parse import parse_gt_pool
 from services.pools.snapshot import apply_snapshot
 from services.pools.aggregator import compute_aggregates
+from sources.onchain.client import OnchainClient
+from services.dex.fee_addr import resolve_pool_address
 
 
 log = logging.getLogger("codee.ingestor")
@@ -63,7 +65,7 @@ class PoolsIngestor:
     runs; the last good snapshot remains servable.
     """
 
-    def __init__(self, db: SqliteClient, defillama=None, merkl=None, binance=None, aci=None, gas=None, gt=None):
+    def __init__(self, db: SqliteClient, defillama=None, merkl=None, binance=None, aci=None, gas=None, gt=None, onchain=None):
         self.db = db
         self._defillama = defillama  # if None, use DefiLlamaClient() in run_once
         self._merkl = merkl
@@ -71,6 +73,7 @@ class PoolsIngestor:
         self._aci = aci
         self._gas = gas
         self._gt = gt
+        self._onchain = onchain
 
     async def run(self) -> None:
         """Long-running loop. Sleeps SNAPSHOT_INTERVAL_MIN between ticks."""
@@ -181,6 +184,13 @@ class PoolsIngestor:
             await self._refresh_gt_pools(ts)
         except Exception:
             log.exception("[Ingestor] GT pools refresh failed (non-fatal)")
+
+        # On-chain fee enrichment for contract-readable pools (CL/Algebra/Curve).
+        # Runs AFTER the GT crawl so the address-harvest cache exists. Fail-open.
+        try:
+            await self._enrich_dex_fees(ts)
+        except Exception:
+            log.exception("[Ingestor] on-chain fee enrich failed (non-fatal)")
 
         # Protocol-level DEX volumes (overview/dexs, ONE call) — grouped-view
         # fallback where the yields feed has no per-pool volume (dedust, curve,
@@ -466,6 +476,42 @@ class PoolsIngestor:
                 "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
                 " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+    async def _enrich_dex_fees(self, ts: int) -> None:
+        """Read the CURRENT on-chain fee for contract-readable DEX pools
+        (CL/Algebra/Curve per dex_fee_abi) and store it in fee_pct. Address comes
+        from the pool_id (GT rows) or the GT-crawl harvest map (llama rows).
+        Fail-open: unresolved/failed pools keep their prior fee."""
+        abi = load_dex_fee_abi()
+        fam_by_proj = abi["family_by_project"]
+        rpcs = load_gas_config()["rpcs"]
+        try:
+            addr_map = json.loads(Path(settings.GT_POOL_ADDRS_CACHE).read_text())
+        except Exception:
+            addr_map = {}
+        rows = await self.db.fetch_all(
+            "SELECT pool_id, chain, project, symbol FROM dex_pools_snapshot")
+        calls = []
+        for pool_id, chain, project, symbol in rows:
+            fam_name = fam_by_proj.get(project)
+            if not fam_name:
+                continue
+            addr = resolve_pool_address(pool_id, chain, project, symbol, addr_map)
+            if not addr:
+                continue
+            calls.append({"pool_id": pool_id, "chain": chain, "address": addr,
+                          "fam": abi["families"][fam_name]})
+        if not calls:
+            return
+        client = self._onchain or OnchainClient()
+        async with client:
+            fees = await client.fetch_fees(rpcs, calls)
+        for pool_id, fee in fees.items():
+            await self.db.execute(
+                "UPDATE dex_pools_snapshot SET fee_pct=? WHERE pool_id=?",
+                (fee, pool_id))
+        log.info("[Ingestor] on-chain fee enrich: %d/%d pools updated",
+                 len(fees), len(calls))
 
     async def _accumulate_dex_7d(self, rows: list, ts: int) -> list:
         """DefiLlama dex pools: keep the same daily-volume history as GT and fall back
