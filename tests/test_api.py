@@ -665,6 +665,22 @@ async def test_dex_pools_default_fee_marked(app):
     assert rows["c"]["fee_pct"] is None and rows["c"]["fee_is_default"] is False
 
 
+async def test_dex_pool_fee_is_dynamic_flag(app):
+    """camelot-v3 (algebra family) → fee_is_dynamic True; uniswap-v2 (no family) → False."""
+    app_, db = app
+    await db.executemany(
+        "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
+        " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        [("cam", "Arbitrum", "camelot-v3", "WETH-USDC", "CL", None, 9e7, 2e8, None, 1.0, "full", 1),
+         ("uni", "Ethereum", "uniswap-v2", "WETH-USDC", "AMM", None, 9e7, 1e8, None, 1.0, "full", 1)])
+    async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
+        rows = await cli.get("/api/codee/dex/pools")
+    data = {r["project"]: r for r in rows.json()}
+    assert data["camelot-v3"]["fee_is_dynamic"] is True
+    assert data["uniswap-v2"]["fee_is_dynamic"] is False
+
+
 async def test_dex_protocol_volumes_endpoint(app, tmp_path, monkeypatch):
     import json as _json
     from config.config import settings

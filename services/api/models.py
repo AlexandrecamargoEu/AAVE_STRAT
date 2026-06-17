@@ -169,6 +169,7 @@ class DexPool(BaseModel):
     pool_type: str               # CL | AMM | StableSwap | Weighted | LB | ?
     fee_pct: float | None        # trading fee tier; None = protocol doesn't expose it
     fee_is_default: bool = False  # fee filled from the protocol's FIXED fee (renders '*')
+    fee_is_dynamic: bool = False  # adaptive/per-block fee (Algebra); value is a per-cycle snapshot
     tvl_usd: float
     volume_1d: float | None
     volume_7d: float | None

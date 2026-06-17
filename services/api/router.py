@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from config.config import (
     settings, asset_class, normalize_symbol, load_chains, load_actionable_overrides,
-    load_gas_config, load_dex_types,
+    load_gas_config, load_dex_types, load_dex_fee_abi,
 )
 from db.sqlite_client import SqliteClient
 from services.pools.actionable import is_actionable
@@ -389,9 +389,16 @@ async def dex_pools(db: SqliteClient = Depends(get_db), limit: int = Query(500, 
     # protocol-constant fees for fixed-fee AMM forks (uniswap-v2 0.3%…) — applied on
     # read and flagged, never stored; variable-fee DEXes stay None (never guessed)
     default_fee = dexcfg.get("default_fee_by_project") or {}
+    try:
+        dexfee = load_dex_fee_abi()
+    except Exception:
+        dexfee = {}
+    dyn_families = set(dexfee.get("dynamic_families") or [])
+    fam_by_proj = dexfee.get("family_by_project") or {}
     return [DexPool(pool_id=r[0], chain=r[1], project=r[2], symbol=r[3], pool_type=r[4],
                     fee_pct=(r[5] if r[5] is not None else default_fee.get(r[2])),
                     fee_is_default=(r[5] is None and r[2] in default_fee),
+                    fee_is_dynamic=(fam_by_proj.get(r[2]) in dyn_families),
                     tvl_usd=r[6], volume_1d=r[7], volume_7d=r[8],
                     apy_base=r[9], cex_match=r[10],
                     legs=[DexPoolLeg(**l) for l in cex_legs(r[3], spot, fut, wd, wrap)],
