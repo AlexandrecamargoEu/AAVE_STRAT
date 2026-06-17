@@ -91,16 +91,23 @@ the feed). Each added entry is annotated with its doc source in the plan.
 `sources/onchain/` mirroring `sources/gas/`:
 
 - `client.py` — `OnchainClient`: async-context aiohttp, `_rpc()` (same
-  JSON-RPC POST as the gas client), and `multicall(chain_rpcs, calls)` issuing
-  one `eth_call` to **Multicall3** (`0xcA11bde05977b3631167028862bE2a173976CA11`,
-  same address on every supported EVM chain) via `aggregate3` with
-  `allowFailure=true`. Per-chain fail-open (a dead RPC omits that chain).
+  JSON-RPC POST as the gas client), and `fetch_fees(rpcs, calls)` issuing one
+  **individual `eth_call` per pool** with bounded concurrency
+  (`asyncio.gather` over a chunked list, same pattern the gas client uses across
+  chains). Per-pool and per-chain fail-open (a dead RPC / reverted call omits
+  that pool). **No Multicall3 in v1** — `aggregate3` would require hand-rolling
+  nested dynamic-array ABI encoding with no web3 lib in the repo; with only
+  ~tens-to-low-hundreds of bucket-B pools spread across ~10 chains
+  (≈5–20 calls/chain), individual calls are simpler, fully testable, and well
+  within public-RPC limits. Multicall3 batching is a documented future
+  optimization if the pool count grows.
 - `parse.py` — **pure** functions (no I/O, testable offline):
-  - `encode_fee_call(family) -> calldata` (selector per family);
-  - `decode_fee(family, return_hex) -> float | None` (ABI-decode + per-family
-    denominator → percent);
-  - `aggregate3_calldata(calls)` / `decode_aggregate3(return_hex)` (multicall
-    envelope encode/decode).
+  - `fee_calldata(family, abi) -> "0x..."` — the eth_call `data` (4-byte
+    selector, no args), read from config per family;
+  - `decode_fee(family, abi, return_hex) -> float | None` — slice the return
+    word(s), read the fee value (word index per family for tuple returns like
+    Algebra `globalState`), apply the per-family denominator → percent; returns
+    `None` on empty/`0x`/malformed return.
 
 ### B.2 Per-family ABI config
 
@@ -154,12 +161,12 @@ guarded/non-fatal like every other DEX step:
 1. Read candidate rows: `SELECT pool_id, chain, project, symbol FROM
    dex_pools_snapshot WHERE project IN (family_by_project keys)`.
 2. Resolve each address (B.3); drop unresolved.
-3. Group by chain; for each chain with a configured RPC, build per-pool
-   `aggregate3` calls (chunked, ≤100 calls/multicall to stay under public-RPC
-   response/gas limits) and issue one `eth_call` per chunk.
+3. Group by chain; for each chain with a configured RPC, issue one `eth_call`
+   per pool, bounded by `asyncio.gather` over chunks (e.g. ≤20 concurrent) to
+   stay polite to public RPCs.
 4. Decode → percent; `UPDATE dex_pools_snapshot SET fee_pct=? WHERE pool_id=?`
-   for successful reads only. A failed sub-call leaves that pool's prior value
-   untouched (last-known-good).
+   for successful reads only. A reverted/empty call leaves that pool's prior
+   value untouched (last-known-good).
 
 RPC URLs come from `config/gas.json` `rpcs` (already covers the EVM chains where
 bucket-B DEXes live). Chains without a configured RPC are skipped.
@@ -201,9 +208,9 @@ noted here, not implemented in this repo.**
 ## Testing (TDD, offline fixtures)
 
 - `sources/onchain/parse.py` is pure → unit-tested with **captured real**
-  `aggregate3` return hex for: a UniV3 pool (known tier, e.g. 0.05%), an Algebra
-  pool (camelot-v3), and an `allowFailure` miss. Asserts exact percent output —
-  this pins selectors/denominators.
+  `eth_call` return hex for: a UniV3 pool (known tier, e.g. 0.05%), an Algebra
+  pool (camelot-v3), and an empty/`0x` (reverted) return. Asserts exact percent
+  output — this pins selectors, the Algebra word index, and denominators.
 - Address harvest: fixture GT pool payloads → assert the
   `{(chain,sym,project): address}` map and the highest-TVL tiebreak.
 - Static map (Part A): assert documented constants and that read-side
@@ -228,5 +235,5 @@ noted here, not implemented in this repo.**
 - Bucket C (non-EVM CL) deferred — clearly stays `—`.
 - v2-style AMMs rely on Part A; if a v2 fork isn't a single-fee protocol it is
   not added (no wrong constants).
-- Multicall chunk size and per-chain RPC coverage are the practical limits; pools
+- Concurrency chunk size and per-chain RPC coverage are the practical limits; pools
   on chains without a configured RPC stay `—` until the RPC is added to gas.json.
