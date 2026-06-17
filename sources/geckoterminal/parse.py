@@ -5,6 +5,7 @@ be a fee tier; it feeds parse_fee_pct and is stripped from the pair symbol.
 IMPORTANT: the GT name is NOT poolMeta — type classification must receive
 pool_meta=None for GT rows (a token literally named "CLOUD" would otherwise
 trip the "CL" prefix marker)."""
+from config.config import normalize_symbol
 from services.dex.classify import parse_fee_pct
 
 
@@ -55,3 +56,20 @@ def parse_gt_pool(raw: dict, gt_network: str, chain: str) -> dict | None:
         "tvl_usd": _f(a.get("reserve_in_usd")) or 0.0,
         "volume_1d": vol, "volume_7d": None, "apy_base": None,
     }
+
+
+def harvest_gt_addresses(parsed_pools: list[dict]) -> dict[str, list]:
+    """Map '{chain}|{NORMSYM}|{project}' -> [address, tvl] from parsed GT pools,
+    keeping the highest-TVL address per key. Used to resolve a pool contract
+    address for llama-sourced rows (DefiLlama gives only a UUID). pool_id is
+    'gt:network:address'."""
+    out: dict[str, list] = {}
+    for p in parsed_pools:
+        addr = (p.get("pool_id") or "").split(":", 2)[-1]
+        if not addr:
+            continue
+        key = f"{p['chain']}|{normalize_symbol(p['symbol'])}|{p['project']}"
+        tvl = p.get("tvl_usd") or 0.0
+        if key not in out or tvl > out[key][1]:
+            out[key] = [addr, tvl]
+    return out

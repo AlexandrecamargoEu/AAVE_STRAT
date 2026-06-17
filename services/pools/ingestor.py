@@ -284,6 +284,7 @@ class PoolsIngestor:
         llama_pairs = {(c, normalize_symbol(s)): proj for c, s, proj in await self.db.fetch_all(
             "SELECT chain, symbol, project FROM dex_pools_snapshot WHERE source='llama'")}
         rows = []
+        harvested: list[dict] = []
         t0 = time.monotonic()
         deadline_hit = False
         gt = self._gt or GeckoTerminalClient(api_key=settings.CG_API_KEY)
@@ -316,6 +317,7 @@ class PoolsIngestor:
                         p = parse_gt_pool(raw, net_id, chain)
                         if p is None:
                             continue
+                        harvested.append(p)
                         page_max_vol = max(page_max_vol, p["volume_1d"] or 0.0)
                         if p["tvl_usd"] < cfg["liq_floor_usd"]:
                             continue
@@ -359,6 +361,13 @@ class PoolsIngestor:
             "INSERT INTO dex_pools_snapshot (pool_id, chain, project, symbol, pool_type,"
             " fee_pct, tvl_usd, volume_1d, volume_7d, apy_base, cex_match, source, updated_at)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        from sources.geckoterminal.parse import harvest_gt_addresses
+        try:
+            ap = Path(settings.GT_POOL_ADDRS_CACHE)
+            ap.parent.mkdir(parents=True, exist_ok=True)
+            ap.write_text(json.dumps(harvest_gt_addresses(harvested)))
+        except Exception:
+            log.exception("[GT] address harvest persist failed (non-fatal)")
 
     async def _accumulate_gt_7d(self, rows: list, ts: int) -> list:
         """Maintain per-pool daily volume history and set each GT row's volume_7d to
