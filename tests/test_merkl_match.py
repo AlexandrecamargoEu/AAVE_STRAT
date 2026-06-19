@@ -58,6 +58,20 @@ def test_overlay_no_match_leaves_pool_alone():
     assert overlaid[0]["apyRewardBorrow"] is None
 
 
+def test_insane_apr_opportunity_is_dropped():
+    """Merkl serves placeholder/garbage APRs (e.g. 10001). They must never enter
+    the rebate lookup — on either side."""
+    opps = [{
+        "chain": {"name": "Ethereum"},
+        "protocol": {"id": "aave"},
+        "tokens": [{"symbol": "USDC"}],
+        "action": "BORROW",
+        "apr": 10001,
+    }]
+    rebates = build_rebate_lookup(opps)
+    assert ("ethereum", "aave", "USDC") not in rebates
+
+
 def test_zero_apr_opportunity_is_dropped():
     """Merkl opps with apr=0 must NOT clobber apyRewardBorrow=None on a matched pool."""
     opps = [{

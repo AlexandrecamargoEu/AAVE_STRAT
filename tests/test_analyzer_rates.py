@@ -4,7 +4,31 @@ from services.routes.analyzer import (
     effective_borrow_apr,
     per_iter_ltv,
     compute_leverage,
+    rank_passive_supply,
 )
+
+
+def test_rank_passive_excludes_impossible_flagged_pools():
+    """'impossible' = clear nonsense (>10000% APY etc). It must never appear in
+    the passive ranking, even though its effective_apy is huge."""
+    pools = [
+        {"chain": "Ethereum", "project": "aave-v3", "symbol": "USDC",
+         "apyBase": 5.0, "apyReward": 0.0, "tvlUsd": 1e6, "quality_flag": "ok"},
+        {"chain": "Arbitrum", "project": "arkonix", "symbol": "USDC",
+         "apyBase": 32296.0, "apyReward": 0.0, "tvlUsd": 1e4, "quality_flag": "impossible"},
+    ]
+    routes = rank_passive_supply(pools)
+    assert [r.project for r in routes] == ["aave-v3"]
+
+
+def test_rank_passive_keeps_needs_review():
+    """needs_review (>50% APY) is surfaced, NOT dropped — only 'impossible' is cut."""
+    pools = [
+        {"chain": "Base", "project": "peapods-finance", "symbol": "USDC",
+         "apyBase": 90.0, "apyReward": 0.0, "tvlUsd": 5e4, "quality_flag": "needs_review"},
+    ]
+    routes = rank_passive_supply(pools)
+    assert len(routes) == 1
 
 
 def test_effective_supply_no_reward_equals_base():

@@ -100,6 +100,8 @@ def rank_passive_supply(pools: list[dict]) -> list[Route]:
     """Each in-scope pool as a passive deposit. Sorted by effective_apy desc."""
     routes: list[Route] = []
     for p in pools:
+        if p.get("quality_flag") == "impossible":
+            continue          # clear nonsense (>10000% APY etc) — never rank it
         eapy = effective_supply_apy(p)
         if eapy <= 0:
             continue

@@ -8,6 +8,14 @@ compound-v3, morpho-blue, etc.).
 """
 
 
+# Merkl occasionally serves placeholder/garbage APRs on LIVE campaigns (e.g. a
+# TermMax RLUSD vault reporting apr=10001). No real lending incentive approaches
+# this; anything at/above the ceiling is dropped on both the borrow and supply
+# paths. Well below validators._IMPOSSIBLE_APY (10_000) so it catches placeholders
+# without touching plausible campaigns (highest real LEND apr observed ~11%).
+MAX_SANE_APR = 1000.0
+
+
 def _norm_chain(s: str | None) -> str:
     return (s or "").lower().strip()
 
@@ -29,7 +37,7 @@ def build_rebate_lookup(opps: list[dict]) -> dict[tuple[str, str, str], float]:
     out: dict[tuple[str, str, str], float] = {}
     for o in opps:
         apr = float(o.get("apr") or 0)
-        if apr <= 0:
+        if apr <= 0 or apr >= MAX_SANE_APR:
             continue
         chain = _norm_chain((o.get("chain") or {}).get("name"))
         proto = _norm_proto((o.get("protocol") or {}).get("id"))
@@ -40,6 +48,29 @@ def build_rebate_lookup(opps: list[dict]) -> dict[tuple[str, str, str], float]:
             key = (chain, proto, sym)
             if apr > out.get(key, 0):
                 out[key] = apr
+    return out
+
+
+def build_lend_lookup(opps: list[dict]) -> dict[tuple[str, str, str], list[float]]:
+    """Like build_rebate_lookup but keeps EVERY candidate apr per key instead of
+    collapsing to max — the supply overlay needs the multiplicity to tell a
+    vault-level match (one campaign on the key) from an unattributable one (many
+    vaults of the same asset collapsed onto the underlying symbol).
+
+    Same sanity cap and apr>0 filter as build_rebate_lookup.
+    """
+    out: dict[tuple[str, str, str], list[float]] = {}
+    for o in opps:
+        apr = float(o.get("apr") or 0)
+        if apr <= 0 or apr >= MAX_SANE_APR:
+            continue
+        chain = _norm_chain((o.get("chain") or {}).get("name"))
+        proto = _norm_proto((o.get("protocol") or {}).get("id"))
+        for t in o.get("tokens") or []:
+            sym = _norm_sym(t.get("symbol"))
+            if not (chain and proto and sym):
+                continue
+            out.setdefault((chain, proto, sym), []).append(apr)
     return out
 
 

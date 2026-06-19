@@ -22,7 +22,7 @@ from sources.aci.parse import parse_merit_aprs
 from sources.binance.client import BinanceClient
 from sources.binance.withdraw import build_withdrawable_chains, build_deposit_chains, build_withdraw_fees, build_withdraw_mins, build_coin_set
 from sources.gas.client import GasClient
-from services.rewards.merkl_match import build_rebate_lookup, overlay_rebates
+from services.rewards.merkl_match import build_rebate_lookup, build_lend_lookup, overlay_rebates
 from services.rewards.supply_incentives import overlay_supply_incentives
 from services.pools.validators import classify_pool
 from services.rewards.lav import is_token_known
@@ -120,7 +120,7 @@ class PoolsIngestor:
         joined = join_supply_borrow(supply, borrow)
         rebates = build_rebate_lookup(merkl_opps)
         overlaid = overlay_rebates(joined, rebates)
-        lend_lookup = build_rebate_lookup(merkl_lend)
+        lend_lookup = build_lend_lookup(merkl_lend)
         overlaid = overlay_supply_incentives(overlaid, lend_lookup, aci_map)
         filtered = self._filter(overlaid)
         validated = self._validate(filtered)

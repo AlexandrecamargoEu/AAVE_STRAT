@@ -152,13 +152,13 @@ async def _load_pools(db: SqliteClient) -> list[dict]:
                supply_apy_base, supply_apy_reward,
                borrow_apr_base, borrow_apr_reward,
                ltv, utilization, total_supply_usd, total_borrow_usd,
-               quality_flag, status
+               quality_flag, reward_source, status
         FROM pools_snapshot
         WHERE status = 'active'
     """)
     pools = []
     for (pid, chain, project, symbol, tvl,
-         sb, sr, bb, br, ltv, util, tsu, tbu, qf, _st) in rows:
+         sb, sr, bb, br, ltv, util, tsu, tbu, qf, rsrc, _st) in rows:
         pools.append({
             "pool": pid, "chain": chain, "project": project, "symbol": symbol,
             "tvlUsd": tvl,
@@ -166,7 +166,7 @@ async def _load_pools(db: SqliteClient) -> list[dict]:
             "apyBaseBorrow": bb, "apyRewardBorrow": br,
             "ltv": ltv, "utilization": util,
             "totalSupplyUsd": tsu, "totalBorrowUsd": tbu,
-            "quality_flag": qf,
+            "quality_flag": qf, "reward_source": rsrc,
         })
     return pools
 
@@ -259,6 +259,7 @@ async def routes_passive(db: SqliteClient = Depends(get_db), limit: int = Query(
             entry_asset_classes=_classes(r.symbol),
             binance_withdrawable=_withdrawable(_classes(r.symbol), r.chain, wmap),
             incentive_conditional=_is_conditional(r.chain, r.symbol, aci),
+            reward_uncertain=bool(p and p.get("reward_source") == "merkl_uncertain"),
             actionable=is_actionable(r.project, cats, ovr),
             **cf,
         ))

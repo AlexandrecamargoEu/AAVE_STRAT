@@ -71,6 +71,33 @@ async def test_passive_endpoint_returns_ranked(app):
     assert body[0]["effective_apy"] == 15.0
 
 
+async def test_passive_surfaces_reward_uncertain_flag(app):
+    """A pool tagged reward_source='merkl_uncertain' (unattributable Merkl vault)
+    must surface reward_uncertain=True so the dashboard can flag it for review."""
+    app_, db = app
+    import time
+    now = int(time.time())
+    await db.execute(
+        """INSERT INTO pools_snapshot (pool_id, chain, project, symbol, tvl_usd,
+           supply_apy_base, supply_apy_reward, reward_source, updated_at)
+           VALUES (?, 'Ethereum', 'morpho-blue', 'USDC', 1e7, 3.0, 0.0, 'merkl_uncertain', ?)""",
+        ("u1", now),
+    )
+    await db.execute(
+        """INSERT INTO pools_snapshot (pool_id, chain, project, symbol, tvl_usd,
+           supply_apy_base, supply_apy_reward, reward_source, updated_at)
+           VALUES (?, 'BSC', 'aave-v3', 'USDC', 1e7, 5.0, 0.0, 'defillama', ?)""",
+        ("u2", now),
+    )
+    transport = ASGITransport(app=app_)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.get("/api/codee/routes/passive")
+    body = resp.json()
+    by_proj = {r["project"]: r for r in body}
+    assert by_proj["morpho-blue"]["reward_uncertain"] is True
+    assert by_proj["aave-v3"]["reward_uncertain"] is False
+
+
 async def test_invalid_query_param_returns_422(app):
     app_, _ = app
     transport = ASGITransport(app=app_)

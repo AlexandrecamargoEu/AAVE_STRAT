@@ -33,6 +33,7 @@ class PassiveRoute(BaseModel):
     entry_asset_classes: list[str] = []
     binance_withdrawable: bool | None = None
     incentive_conditional: bool = False
+    reward_uncertain: bool = False        # Merkl campaign exists but vault-unattributable — verify
     actionable: bool = True               # False = not a plain lending deposit (T2)
     cost_entry_usd: float | None = None    # None = no cost data (fail-open) — render "—"
     cost_exit_usd: float | None = None
