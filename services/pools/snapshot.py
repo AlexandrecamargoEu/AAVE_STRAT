@@ -146,9 +146,8 @@ async def apply_snapshot(db: SqliteClient, rows: list[dict], ts: int) -> int:
 
     seen_ids = {p["pool_id"] for p in params}
 
-    for p in params:
-        await db.execute(_SNAPSHOT_UPSERT, p)
-        await db.execute(_HISTORY_INSERT, p)
+    await db.executemany(_SNAPSHOT_UPSERT, params)
+    await db.executemany(_HISTORY_INSERT, params)
 
     placeholders = ",".join("?" * len(seen_ids))
     await db.execute(

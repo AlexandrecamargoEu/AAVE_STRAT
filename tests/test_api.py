@@ -723,3 +723,22 @@ async def test_dex_protocol_volumes_endpoint(app, tmp_path, monkeypatch):
     async with AsyncClient(transport=ASGITransport(app=app_), base_url="http://t") as cli:
         resp = await cli.get("/api/codee/dex/protocol-volumes")
     assert resp.json() == {}
+
+
+async def test_strategy_history_endpoint(app):
+    app_, db = app
+    import time
+    now = int(time.time())
+    # one old point (outside 30d window) + two recent
+    await db.execute("INSERT INTO strategy_history (ts, best_passive_apy, best_loop_spread, best_crosschain_spread, reward_active_pools) VALUES (?, 5.0, 1.0, 10.0, 70)", (now - 40*86400,))
+    await db.execute("INSERT INTO strategy_history (ts, best_passive_apy, best_loop_spread, best_crosschain_spread, reward_active_pools) VALUES (?, 6.0, NULL, 11.0, 72)", (now - 5*86400,))
+    await db.execute("INSERT INTO strategy_history (ts, best_passive_apy, best_loop_spread, best_crosschain_spread, reward_active_pools) VALUES (?, 7.0, 0.5, 12.0, 74)", (now - 1*86400,))
+    transport = ASGITransport(app=app_)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        r = await ac.get("/api/codee/strategy/history?d=30")
+    body = r.json()
+    assert r.status_code == 200
+    assert len(body) == 2                       # the 40d-old point is excluded
+    assert body[0]["best_passive_apy"] == 6.0   # oldest-first
+    assert body[1]["best_passive_apy"] == 7.0
+    assert body[0]["best_loop_spread"] is None   # NULL preserved

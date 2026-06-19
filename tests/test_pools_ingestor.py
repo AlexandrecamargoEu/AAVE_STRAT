@@ -887,3 +887,23 @@ async def test_ingestor_caches_protocol_volumes_for_dex_projects(db, tmp_path, m
     saved = _json.loads(cache.read_text())
     assert saved["uniswap-v3"] == {"d1": 631000000, "d7": 4200000000}  # resolved to our slug
     assert "dedust" not in saved                   # dedust has no rows this tick -> not resolved
+
+
+async def test_ingestor_records_strategy_history(db):
+    """Each tick writes one strategy_history row with the best spread per strategy."""
+    supply = [
+        _supply_pool("a", "BSC", "venus-core-pool", "USDT", base=2.0),
+        _supply_pool("b", "BSC", "aave-v3",         "USDC", base=8.0),  # high passive
+    ]
+    borrow = [_borrow_pool("a", base=3.0), _borrow_pool("b", base=3.0)]
+    ing = PoolsIngestor(db, StubDefiLlama(supply, borrow), StubMerkl([]))
+    ts = 1716800000
+    await ing.run_once(ts=ts)
+
+    row = await db.fetch_one(
+        "SELECT ts, best_passive_apy, reward_active_pools FROM strategy_history WHERE ts=?", (ts,))
+    assert row is not None
+    assert row[0] == ts
+    # best passive should be the 8% pool (aave USDC); >= 8 (reward 0 here)
+    assert row[1] >= 7.9
+    assert row[2] == 0   # no rewards in this fixture

@@ -123,6 +123,14 @@ class ChainSummary(BaseModel):
     avg_spread: float | None
 
 
+class StrategyHistoryPoint(BaseModel):
+    ts: int
+    best_passive_apy: float | None
+    best_loop_spread: float | None
+    best_crosschain_spread: float | None
+    reward_active_pools: int | None
+
+
 class MultiHopNode(BaseModel):
     chain: str
     project: str

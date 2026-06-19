@@ -105,3 +105,11 @@ CREATE TABLE IF NOT EXISTS dex_pool_volume_daily (
   volume_usd REAL NOT NULL,
   PRIMARY KEY (pool_id, day)
 );
+
+CREATE TABLE IF NOT EXISTS strategy_history (
+    ts                     INTEGER PRIMARY KEY,
+    best_passive_apy       REAL,
+    best_loop_spread       REAL,
+    best_crosschain_spread REAL,
+    reward_active_pools    INTEGER
+);

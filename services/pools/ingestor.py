@@ -31,6 +31,7 @@ from sources.geckoterminal.client import GeckoTerminalClient, RateLimited
 from sources.geckoterminal.parse import parse_gt_pool
 from services.pools.snapshot import apply_snapshot
 from services.pools.aggregator import compute_aggregates
+from services.routes.analyzer import rank_passive_supply, enumerate_same_chain_loops, cross_chain_carry
 from sources.onchain.client import OnchainClient
 from services.dex.fee_addr import resolve_pool_address
 
@@ -117,16 +118,43 @@ class PoolsIngestor:
         except Exception:
             log.exception("[Ingestor] ACI merit fetch failed (non-fatal)")
 
-        joined = join_supply_borrow(supply, borrow)
-        rebates = build_rebate_lookup(merkl_opps)
-        overlaid = overlay_rebates(joined, rebates)
-        lend_lookup = build_lend_lookup(merkl_lend)
-        overlaid = overlay_supply_incentives(overlaid, lend_lookup, aci_map)
-        filtered = self._filter(overlaid)
-        validated = self._validate(filtered)
+        # The join/overlay/filter/validate chain is pure CPU over the full feed;
+        # run it off the event loop so the ingest tick doesn't block the API.
+        def _transform():
+            _joined = join_supply_borrow(supply, borrow)
+            _rebates = build_rebate_lookup(merkl_opps)
+            _overlaid = overlay_rebates(_joined, _rebates)
+            _lend_lookup = build_lend_lookup(merkl_lend)
+            _overlaid = overlay_supply_incentives(_overlaid, _lend_lookup, aci_map)
+            _filtered = self._filter(_overlaid)
+            _validated = self._validate(_filtered)
+            return _validated, len(_joined), len(_rebates)
+
+        validated, n_joined, n_rebates = await asyncio.to_thread(_transform)
 
         n = await apply_snapshot(self.db, validated, ts=ts)
         await compute_aggregates(self.db, now_ts=ts)
+
+        # Record best spread per strategy for the History tab (forward-accumulating time series)
+        try:
+            passive = rank_passive_supply(validated)
+            loops = enumerate_same_chain_loops(validated)
+            xchain = cross_chain_carry(validated)
+            reward_active = sum(1 for p in validated if (p.get("apyReward") or 0) > 0)
+            await self.db.execute(
+                "INSERT OR REPLACE INTO strategy_history "
+                "(ts, best_passive_apy, best_loop_spread, best_crosschain_spread, reward_active_pools) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    ts,
+                    passive[0].effective_apy if passive else None,
+                    loops[0].spread if loops else None,
+                    xchain[0].spread if xchain else None,
+                    reward_active,
+                ),
+            )
+        except Exception:
+            log.exception("[Ingestor] strategy_history write failed (non-fatal)")
 
         try:
             binance = self._binance or BinanceClient()
@@ -233,7 +261,7 @@ class PoolsIngestor:
                 log.exception("[Ingestor] categories cache write failed (non-fatal)")
 
         log.info("[Ingestor] ingested %d in-scope pools (of %d joined, %d merkl rebates)",
-                 n, len(joined), len(rebates))
+                 n, n_joined, n_rebates)
         return n
 
     async def _refresh_gas_cache(self, ts: int) -> None:

@@ -18,7 +18,7 @@ from services.api.models import (
     HealthResponse, PassiveRoute, LoopRoute, CrossChainRoute, PoolHistoryPoint,
     PoolSummary, PoolsSnapshotPage, RewardsCoverageResponse, ChainSummary,
     MultiHopNode, MultiHopBorrow, MultiHopRoute, CostLegModel,
-    DexPool, DexPoolLeg,
+    DexPool, DexPoolLeg, StrategyHistoryPoint,
 )
 from services.dex.classify import cex_legs
 from services.routes.analyzer import (
@@ -515,3 +515,16 @@ async def chains_summary(db: SqliteClient = Depends(get_db)):
             avg_spread=spread,
         ))
     return out
+
+
+@router.get("/strategy/history", response_model=list[StrategyHistoryPoint])
+async def strategy_history(db: SqliteClient = Depends(get_db),
+                           d: int = Query(30, ge=1, le=365)):
+    since = int(time.time()) - d * 86400
+    rows = await db.fetch_all(
+        "SELECT ts, best_passive_apy, best_loop_spread, best_crosschain_spread, reward_active_pools "
+        "FROM strategy_history WHERE ts >= ? ORDER BY ts", (since,))
+    return [StrategyHistoryPoint(
+        ts=r[0], best_passive_apy=r[1], best_loop_spread=r[2],
+        best_crosschain_spread=r[3], reward_active_pools=r[4],
+    ) for r in rows]
